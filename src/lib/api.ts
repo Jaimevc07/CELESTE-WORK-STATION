@@ -22,7 +22,12 @@ export interface TabMeta {
   model?: string | null;
   permissionMode?: string | null;
   effort?: string | null;
+  /** Sessions used before a /clear, oldest first. */
+  pastSessions?: string[];
 }
+
+export interface SessionInfo { id: string; title: string; modified: number; messages: number }
+export interface McpEntry { name: string; scope: "usuario" | "local" | "proyecto"; kind: string; detail: string }
 
 export interface Project {
   id: string;
@@ -75,6 +80,10 @@ export const api = {
   claudeStop: (tabId: string) => invoke<void>("claude_stop", { tabId }),
   claudeIsRunning: (tabId: string) => invoke<boolean>("claude_is_running", { tabId }),
   claudeHistory: (sessionId: string) => invoke<any[]>("claude_history", { sessionId }),
+  claudeSessions: (cwd: string) => invoke<SessionInfo[]>("claude_sessions", { cwd }),
+  mcpConfig: (root: string) => invoke<McpEntry[]>("mcp_config", { root }),
+  ghStatus: () => invoke<{ installed: boolean; output: string }>("gh_status"),
+  openTerminalWith: (cwd: string, command: string) => invoke<void>("open_terminal_with", { cwd, command }),
   claudeUsage: () => invoke<string>("claude_usage"),
   listFiles: (root: string) => invoke<string[]>("fs_list_files", { root }),
 
@@ -82,6 +91,13 @@ export const api = {
   readDir: (path: string) => invoke<DirEntry[]>("fs_read_dir", { path }),
   readFile: (path: string) => invoke<FileContent>("fs_read_file", { path }),
   writeFile: (path: string, content: string) => invoke<void>("fs_write_file", { path, content }),
+  readBytes: (path: string) => invoke<ArrayBuffer>("fs_read_bytes", { path }),
+  writeBytes: async (path: string, bytes: ArrayBuffer | Uint8Array) => {
+    const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    let bin = "";
+    for (let i = 0; i < u8.length; i += 0x8000) bin += String.fromCharCode(...u8.subarray(i, i + 0x8000));
+    return invoke<void>("fs_write_bytes", { path, data: btoa(bin) });
+  },
   createPath: (path: string, dir: boolean) => invoke<void>("fs_create", { path, dir }),
   renamePath: (from: string, to: string) => invoke<void>("fs_rename", { from, to }),
   trashPath: (path: string) => invoke<void>("fs_trash", { path }),

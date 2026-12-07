@@ -1,0 +1,32 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Celeste Work Station Setup",
+  "version": "../../package.json",
+  "identifier": "com.celeste.workstation.setup",
+  "build": {
+    "devUrl": "http://localhost:1430",
+    "frontendDist": "../../dist-setup"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Instalar Celeste Work Station",
+        "width": 720,
+        "height": 460,
+        "resizable": false,
+        "maximizable": false,
+        "decorations": false,
+        "shadow": true,
+        "center": true,
+        "theme": "Dark",
+        "backgroundColor": "#07080d"
+      }
+    ],
+    "security": { "csp": null }
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["../../src-tauri/icons/icon.ico"]
+  }
+}

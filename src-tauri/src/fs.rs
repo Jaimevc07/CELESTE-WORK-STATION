@@ -69,6 +69,40 @@ pub async fn fs_read_file(path: String) -> Result<FileContent, String> {
     .map_err(|e| e.to_string())?
 }
 
+const MAX_DOC: u64 = 100 * 1024 * 1024;
+
+/// Raw bytes of a document (PDF, DOCX, XLSX…) for the in-app viewers. Arrives in JS as an ArrayBuffer.
+#[tauri::command]
+pub async fn fs_read_bytes(path: String) -> Result<tauri::ipc::Response, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let size = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
+        if size > MAX_DOC {
+            return Err(format!("El archivo pesa {} MB; el máximo para abrirlo aquí es 100 MB.", size / 1024 / 1024));
+        }
+        std::fs::read(&path).map(tauri::ipc::Response::new).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Write a document produced by the in-app editors (base64-encoded bytes).
+#[tauri::command]
+pub async fn fs_write_bytes(path: String, data: String) -> Result<(), String> {
+    use base64::Engine;
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = base64::engine::general_purpose::STANDARD.decode(data.as_bytes()).map_err(|e| e.to_string())?;
+        // Write next to the target, then rename: a crash mid-write never leaves a half-written document.
+        let tmp = format!("{path}.celeste-tmp");
+        std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, &path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("No se pudo guardar (¿está abierto en Word/Excel?): {e}")
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub fn fs_write_file(path: String, content: String) -> Result<(), String> {
     if let Some(parent) = Path::new(&path).parent() {

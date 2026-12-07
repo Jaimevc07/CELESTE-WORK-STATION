@@ -1,4 +1,5 @@
 mod claude;
+mod extras;
 mod fs;
 mod git;
 mod pty;
@@ -412,6 +413,8 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .manage(sessions)
         .manage(fs::Watchers::default())
         .manage(pty::Terminals::default())
@@ -465,6 +468,12 @@ pub fn run() {
             fs::fs_read_dir,
             fs::fs_read_file,
             fs::fs_write_file,
+            fs::fs_read_bytes,
+            extras::claude_sessions,
+            extras::mcp_config,
+            extras::gh_status,
+            extras::open_terminal_with,
+            fs::fs_write_bytes,
             fs::fs_create,
             fs::fs_rename,
             fs::fs_trash,

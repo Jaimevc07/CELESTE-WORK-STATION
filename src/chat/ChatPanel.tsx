@@ -1,3 +1,4 @@
+import { effortName } from "../lib/models";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { publishChatStats } from "../workspace/UsageFooter";
 import { AsciiSphere } from "../ui/AsciiSphere";
@@ -7,9 +8,12 @@ import { chatReducer, initialChat, type Entry, type ModelInfo, type SlashCommand
 import { Markdown } from "./Markdown";
 import { ToolCard } from "./ToolCard";
 import { PermissionCard, type PermissionDecision } from "./PermissionCard";
-import { Composer } from "./Composer";
+import { Composer, type Attachment } from "./Composer";
 import { useWorkspace } from "../workspace/ctx";
 import { baseName } from "../lib/api";
+import { fileIcon } from "../workspace/icons";
+import { publishMcp } from "../lib/mcp";
+import { Lightbox } from "../ui/Lightbox";
 
 export type TabActivity = "idle" | "busy" | "attention" | "error";
 
@@ -39,12 +43,16 @@ export function ChatPanel({ tab, cwd, active, onMeta, onActivity, onFirstMessage
   const [focusKey, setFocusKey] = useState(0);
   const pending = useRef(new Map<string, (r: any) => void>());
   const sessionRef = useRef<string | null>(tab.sessionId ?? null);
+  const pastRef = useRef<string[]>(tab.pastSessions ?? []);
+  const [preview, setPreview] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
+  const chatEl = useRef<HTMLDivElement>(null);
+  const bottomEl = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const sentAny = useRef(false);
   const filesCache = useRef<Promise<string[]> | null>(null);
   const ws = useWorkspace();
-  const [inject, setInject] = useState<{ text: string; nonce: number } | null>(null);
+  const [inject, setInject] = useState<{ text: string; file?: string; nonce: number } | null>(null);
 
   // Feed the window footer with this chat's numbers.
   useEffect(() => {
@@ -54,7 +62,7 @@ export function ChatPanel({ tab, cwd, active, onMeta, onActivity, onFirstMessage
   useEffect(() => {
     const h = (e: Event) => {
       const d = (e as CustomEvent).detail;
-      if (d?.tabId === tab.id) setInject({ text: d.text, nonce: Date.now() });
+      if (d?.tabId === tab.id) setInject({ text: d.text ?? "", file: d.file, nonce: Date.now() });
     };
     window.addEventListener("celeste-insert", h);
     return () => window.removeEventListener("celeste-insert", h);
@@ -93,6 +101,7 @@ export function ChatPanel({ tab, cwd, active, onMeta, onActivity, onFirstMessage
         send({ type: "control_response", response: { subtype: "error", request_id: d.request_id, error: "No soportado por Celeste" } });
         return;
       }
+      if (d.type === "system" && d.subtype === "init" && Array.isArray(d.mcp_servers)) publishMcp(cwd, d.mcp_servers);
       if (d.type === "system" && d.subtype === "init" && d.session_id && d.session_id !== sessionRef.current) {
         sessionRef.current = d.session_id;
         onMeta({ sessionId: d.session_id });
@@ -117,18 +126,24 @@ export function ChatPanel({ tab, cwd, active, onMeta, onActivity, onFirstMessage
     };
   }, [tab.id, send, onMeta]);
 
-  const start = useCallback(async () => {
+  /** Start (or restart) the Claude process. `effort` overrides the tab's; `keepTranscript` skips reloading history. */
+  const start = useCallback(async (opts?: { effort?: string; keepTranscript?: boolean }) => {
     dispatch({ type: "status", status: "starting" });
     let sid = sessionRef.current;
     let resume = false;
-    if (sid) {
-      const lines = await api.claudeHistory(sid);
-      if (lines.length) {
-        dispatch({ type: "history", lines });
-        resume = true;
-        sentAny.current = true;
+    // Sessions before a /clear come first, each followed by a divider.
+    const past: any[] = [];
+    if (!opts?.keepTranscript)
+      for (const p of pastRef.current) {
+        const ls = await api.claudeHistory(p);
+        if (ls.length) past.push(...ls, { type: "celeste_divider" });
       }
+    const lines = sid ? await api.claudeHistory(sid) : [];
+    if (lines.length) {
+      resume = true;
+      sentAny.current = true;
     }
+    if (!opts?.keepTranscript && (past.length || lines.length)) dispatch({ type: "history", lines: [...past, ...lines] });
     if (!sid) {
       sid = uid();
       sessionRef.current = sid;
@@ -142,7 +157,7 @@ export function ChatPanel({ tab, cwd, active, onMeta, onActivity, onFirstMessage
         resume,
         model: tab.model,
         permissionMode: tab.permissionMode ?? "default",
-        effort: tab.effort,
+        effort: opts?.effort ?? tab.effort,
       });
     } catch (e) {
       dispatch({ type: "status", status: "error", error: String(e) });
@@ -160,7 +175,7 @@ export function ChatPanel({ tab, cwd, active, onMeta, onActivity, onFirstMessage
   useEffect(() => {
     if (active && !startedRef.current) {
       startedRef.current = true;
-      api.claudeIsRunning(tab.id).then((running) => (running ? api.claudeStop(tab.id) : null)).then(start);
+      api.claudeIsRunning(tab.id).then((running) => (running ? api.claudeStop(tab.id) : null)).then(() => start());
     }
     if (active) setFocusKey((k) => k + 1);
   }, [active, start, tab.id]);
@@ -173,30 +188,50 @@ export function ChatPanel({ tab, cwd, active, onMeta, onActivity, onFirstMessage
     onActivity(state.permissions.length ? "attention" : state.busy ? "busy" : state.status === "error" ? "error" : "idle");
   }, [state.permissions.length, state.busy, state.status, onActivity]);
 
+  // The composer floats (translucent) over the transcript: reserve its height at the end of the scroll area.
+  useEffect(() => {
+    const b = bottomEl.current, c = chatEl.current;
+    if (!b || !c) return;
+    const ro = new ResizeObserver(() => {
+      c.style.setProperty("--bottom-h", `${b.offsetHeight}px`);
+      const el = scroller.current;
+      if (el && stick.current) el.scrollTop = el.scrollHeight;
+    });
+    ro.observe(b);
+    return () => ro.disconnect();
+  }, []);
+
   // Auto-scroll while the user is at the bottom.
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
   }, [state.entries, state.permissions, state.thinking]);
 
-  const onSend = (text: string, images: string[]) => {
+  const onSend = (text: string, attachments: Attachment[]) => {
+    const images = attachments.map((a) => a.src);
     if (state.status === "exited" || state.status === "error") {
       dispatch({ type: "notice", tone: "info", text: "La sesión estaba detenida. Reiniciando…" });
-      start().then(() => onSend(text, images));
+      start().then(() => onSend(text, attachments));
       return;
     }
     if (text === "/clear" && !images.length) {
       dispatch({ type: "clear" });
+      if (sessionRef.current && sentAny.current) pastRef.current = [...pastRef.current.filter((x) => x !== sessionRef.current), sessionRef.current];
       sessionRef.current = null;
-      onMeta({ sessionId: null });
+      sentAny.current = false;
+      onMeta({ sessionId: null, pastSessions: pastRef.current });
       start();
       return;
     }
-    const content = images.length
+    // Each image goes right after a label with its name, so "imagen1.png" in the text maps to it.
+    const content = attachments.length
       ? [
-          ...images.map((src) => {
-            const [, mt, data] = /^data:([^;]+);base64,(.*)$/.exec(src) ?? [];
-            return { type: "image", source: { type: "base64", media_type: mt, data } };
+          ...attachments.flatMap((a) => {
+            const [, mt, data] = /^data:([^;]+);base64,(.*)$/.exec(a.src) ?? [];
+            return [
+              { type: "text", text: `[Imagen adjunta: ${a.name}]` },
+              { type: "image", source: { type: "base64", media_type: mt, data } },
+            ];
           }),
           ...(text ? [{ type: "text", text }] : []),
         ]
@@ -209,6 +244,28 @@ export function ChatPanel({ tab, cwd, active, onMeta, onActivity, onFirstMessage
       onFirstMessage(text);
     }
   };
+
+  // Effort is a launch flag (--effort): changing it restarts the process on the same session.
+  const pendingEffort = useRef<string | null>(null);
+  const applyEffort = useCallback(
+    (effort: string) => {
+      pendingEffort.current = null;
+      api.claudeStop(tab.id).then(() => start({ effort, keepTranscript: true }));
+      dispatch({ type: "notice", tone: "info", text: `Nivel de razonamiento: ${effortName(effort) ?? effort}` });
+    },
+    [tab.id, start],
+  );
+  const onEffortChange = (effort: string) => {
+    if (effort === tab.effort) return;
+    onMeta({ effort });
+    if (state.busy) {
+      pendingEffort.current = effort;
+      dispatch({ type: "notice", tone: "info", text: `Se aplicará el nivel ${effortName(effort) ?? effort} cuando Claude termine esta respuesta.` });
+    } else applyEffort(effort);
+  };
+  useEffect(() => {
+    if (!state.busy && pendingEffort.current) applyEffort(pendingEffort.current);
+  }, [state.busy, applyEffort]);
 
   const onInterrupt = () => {
     request({ subtype: "interrupt" });
@@ -256,8 +313,8 @@ export function ChatPanel({ tab, cwd, active, onMeta, onActivity, onFirstMessage
       case "user":
         return (
           <div key={e.id} className="msg user">
-            {e.images?.map((src, i) => <img key={i} src={src} className="msg-img" />)}
-            {e.text && <div className="user-text">{e.text}</div>}
+            {e.images?.map((src, i) => <img key={i} src={src} className="msg-img" onClick={() => setPreview(src)} title="Ver imagen" />)}
+            {e.text && <UserText text={e.text} />}
           </div>
         );
       case "text":
@@ -284,6 +341,8 @@ export function ChatPanel({ tab, cwd, active, onMeta, onActivity, onFirstMessage
       }
       case "notice":
         return <div key={e.id} className={`notice ${e.tone}`}>{e.text}</div>;
+      case "divider":
+        return <div key={e.id} className="clear-divider"><span>{e.text}</span></div>;
     }
   };
 
@@ -301,7 +360,8 @@ export function ChatPanel({ tab, cwd, active, onMeta, onActivity, onFirstMessage
   const word = useMemo(() => THINKING_WORDS[Math.floor(Math.random() * THINKING_WORDS.length)], [state.busy]);
 
   return (
-    <div className="chat" style={{ display: active ? "flex" : "none" }}>
+    <div className="chat" ref={chatEl} style={{ display: active ? "flex" : "none" }}>
+      {preview && <Lightbox src={preview} onClose={() => setPreview(null)} />}
       <div
         className="transcript"
         ref={scroller}
@@ -329,12 +389,12 @@ export function ChatPanel({ tab, cwd, active, onMeta, onActivity, onFirstMessage
           {(state.status === "exited" || state.status === "error") && (
             <div className="notice info row">
               Sesión detenida.
-              <button className="ghost tiny" onClick={start}>Reanudar sesión</button>
+              <button className="ghost tiny" onClick={() => start()}>Reanudar sesión</button>
             </div>
           )}
         </div>
       </div>
-      <div className="bottom">
+      <div className="bottom" ref={bottomEl}>
         {state.permissions.map((p) => (
           <PermissionCard key={p.requestId} req={p} cwd={cwd} onDecide={(d, m) => decide(p.requestId, d, m)} />
         ))}
@@ -352,6 +412,7 @@ export function ChatPanel({ tab, cwd, active, onMeta, onActivity, onFirstMessage
           onInterrupt={onInterrupt}
           onModeChange={onModeChange}
           onModelChange={onModelChange}
+          onEffortChange={onEffortChange}
           focusKey={focusKey}
           inject={inject}
           chips={[{ icon: "▣", label: baseName(cwd), title: cwd }, ...(ws?.git?.isRepo && ws.git.branch ? [{ icon: "⑂", label: ws.git.branch, title: "Rama actual" }] : [])]}
@@ -359,4 +420,37 @@ export function ChatPanel({ tab, cwd, active, onMeta, onActivity, onFirstMessage
       </div>
     </div>
   );
+}
+
+/** Splits the "[Archivo en el que estoy trabajando: …]" prefix off a user message. */
+function splitFileContext(text: string): { files: string[]; body: string } {
+  const m = /^\[Archivos? en (?:el|los) que estoy trabajando: (.*?)\]\n\n?/.exec(text);
+  if (!m) return { files: [], body: text };
+  const files = m[1].match(/"[^"]+"|@\S+/g)?.map((f) => f.replace(/^"|"$/g, "").replace(/^@/, "").replace(/,$/, "")) ?? [];
+  return { files, body: text.slice(m[0].length) };
+}
+
+function UserText({ text }: { text: string }) {
+  const { files, body } = splitFileContext(text);
+  return (
+    <>
+      {files.length > 0 && (
+        <div className="cx-files in-msg">
+          {files.map((f) => (
+            <span key={f} className="cx-file" title={f}>
+              {fileIcon(f.split("/").pop() ?? f)}
+              <span className="cx-file-name">{f.split("/").pop()}</span>
+            </span>
+          ))}
+        </div>
+      )}
+      {body && <div className="user-text">{highlightImages(body)}</div>}
+    </>
+  );
+}
+
+/** Color image file names (e.g. "imagen1.png") inside a sent message. */
+function highlightImages(text: string): React.ReactNode {
+  const parts = text.split(/(\S+\.(?:png|jpe?g|gif|webp|bmp))(?=$|[\s.,;:!?)])/gi);
+  return parts.map((p, i) => (i % 2 ? <span key={i} className="hl-image">{p}</span> : p));
 }

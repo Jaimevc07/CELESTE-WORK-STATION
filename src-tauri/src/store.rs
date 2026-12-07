@@ -21,6 +21,9 @@ pub struct TabMeta {
     pub permission_mode: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
+    /// Sessions this tab used before a /clear (shown above the current one).
+    #[serde(default)]
+    pub past_sessions: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

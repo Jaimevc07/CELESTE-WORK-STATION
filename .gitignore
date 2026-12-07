@@ -22,3 +22,7 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+scripts/brand/out
+dist-setup
+setup/src-tauri/target
+setup/src-tauri/gen

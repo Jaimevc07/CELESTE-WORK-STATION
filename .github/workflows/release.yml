@@ -25,18 +25,36 @@ jobs:
 
       - uses: swatinem/rust-cache@v2
         with:
-          workspaces: "./src-tauri -> target"
+          workspaces: |
+            ./src-tauri -> target
+            ./setup/src-tauri -> target
 
       - run: npm ci
 
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Signs the update so installed apps accept it (Settings → Secrets → Actions).
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: v__VERSION__
           releaseName: Celeste Work Station v__VERSION__
           releaseBody: |
-            Descarga **Celeste Work Station_…_x64-setup.exe** e instálalo.
+            Descarga **Celeste-Work-Station-Instalador-….exe** e instálalo.
             Al abrirla, la pantalla de inicio te guía para instalar Claude Code e iniciar sesión.
+          includeUpdaterJson: true
           releaseDraft: false
           prerelease: false
+
+      # Branded installer (setup/) wrapping the NSIS installer built above.
+      - name: Build branded installer
+        run: npm run build:setup
+
+      - name: Upload branded installer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          v=$(node -p "require('./package.json').version")
+          gh release upload "v$v" "src-tauri/target/release/bundle/setup/Celeste-Work-Station-Instalador-$v.exe" --clobber

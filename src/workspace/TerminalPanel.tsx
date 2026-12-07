@@ -1,3 +1,4 @@
+import { getTheme, onTheme } from "../lib/theme";
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Terminal } from "@xterm/xterm";
@@ -134,21 +135,9 @@ function XTerm({ id, cwd, profile, active, onExit }: { id: string; cwd: string; 
       cursorBlink: true,
       allowProposedApi: true,
       scrollback: 5000,
-      theme: {
-        background: "#1c1c1e",
-        foreground: "#e4e4e7",
-        cursor: "#e8956f",
-        selectionBackground: "#3d4a63",
-        black: "#2a2a2d", brightBlack: "#6b6b73",
-        red: "#ff6b7d", brightRed: "#ff8d9b",
-        green: "#5fd4a8", brightGreen: "#82e3be",
-        yellow: "#ffc861", brightYellow: "#ffd98c",
-        blue: "#7aa2ff", brightBlue: "#9dbcff",
-        magenta: "#c49bff", brightMagenta: "#d6b8ff",
-        cyan: "#5cd0e0", brightCyan: "#86e0ec",
-        white: "#d4d4d8", brightWhite: "#ffffff",
-      },
+      theme: XTERM_THEMES[getTheme()],
     });
+    const unTheme = onTheme((th) => { t.options.theme = XTERM_THEMES[th]; });
     const f = new FitAddon();
     t.loadAddon(f);
     t.loadAddon(new WebLinksAddon((_e, url) => openUrl(url)));
@@ -178,6 +167,7 @@ function XTerm({ id, cwd, profile, active, onExit }: { id: string; cwd: string; 
     ro.observe(host.current!);
     return () => {
       ro.disconnect();
+      unTheme();
       sub.dispose();
       un1.then((u) => u());
       un2.then((u) => u());
@@ -197,3 +187,18 @@ function XTerm({ id, cwd, profile, active, onExit }: { id: string; cwd: string; 
 
   return <div className="xterm-host" ref={host} style={{ display: active ? "block" : "none" }} />;
 }
+
+const XTERM_THEMES = {
+  dark: {
+    background: "#15171d", foreground: "#e4e6ee", cursor: "#e8956f", selectionBackground: "#3d4a63",
+    black: "#2a2d36", brightBlack: "#6b6f7d", red: "#ff6b7d", brightRed: "#ff8d9b", green: "#5fd4a8", brightGreen: "#82e3be",
+    yellow: "#ffc861", brightYellow: "#ffd98c", blue: "#7aa2ff", brightBlue: "#9dbcff", magenta: "#c49bff", brightMagenta: "#d6b8ff",
+    cyan: "#5cd0e0", brightCyan: "#86e0ec", white: "#d4d6de", brightWhite: "#ffffff",
+  },
+  light: {
+    background: "#f8f8fc", foreground: "#1c1e2b", cursor: "#c8623f", selectionBackground: "#cfdcfb",
+    black: "#1c1e2b", brightBlack: "#6e7286", red: "#c4283f", brightRed: "#d63d54", green: "#11804f", brightGreen: "#17936b",
+    yellow: "#8f6400", brightYellow: "#a87700", blue: "#2a5fd6", brightBlue: "#3b72f2", magenta: "#7a3fc9", brightMagenta: "#8f55e0",
+    cyan: "#0b7c8c", brightCyan: "#0e93a6", white: "#9a9db0", brightWhite: "#5a5d72",
+  },
+};

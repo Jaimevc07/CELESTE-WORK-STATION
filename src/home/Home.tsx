@@ -1,20 +1,37 @@
-import { useEffect, useMemo, useState } from "react";
+import { DotFieldBackground } from "./DotFieldBackground";
+import { IconGear } from "../ui/icons";
+import { SettingsDialog } from "../workspace/SettingsDialog";
+import { useTheme } from "../lib/theme";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
-import { documentDir } from "@tauri-apps/api/path";
+import { documentDir, homeDir } from "@tauri-apps/api/path";
 import { AsciiBackground } from "./AsciiBackground";
-import { api, hueOf, initials, timeAgo, type Project, type SetupStatus } from "../lib/api";
+import { api, hueOf, timeAgo, type Project, type SetupStatus } from "../lib/api";
 import { Setup, planName } from "./Setup";
+import { checkForUpdate, installUpdate, useUpdate } from "../lib/updater";
+import { toneOf, useUsage } from "../lib/usage";
+import { UsageDetails, UsagePopover } from "../ui/UsagePanel";
+import { ActivityGraph } from "./ActivityGraph";
 
 type Modal = null | "new" | "repo" | "all";
 
 export function Home() {
+  const [theme] = useTheme();
   const [projects, setProjects] = useState<Project[]>([]);
   const [modal, setModal] = useState<Modal>(null);
   const [loaded, setLoaded] = useState(false);
   // Claude Code + session check; the home grid waits until both are in place.
   const [setup, setSetup] = useState<SetupStatus | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
+  // Settings without a project: Git/MCP sections run against the user's home folder.
+  const [settingsRoot, setSettingsRoot] = useState<string | null>(null);
+  const openSettings = () => homeDir().then(setSettingsRoot).catch(() => setSettingsRoot("."));
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => { if (e.ctrlKey && e.key === ",") { e.preventDefault(); openSettings(); } };
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, []);
   useEffect(() => {
     api.setupStatus().then(setSetup).catch(() => {});
     const onFocus = () => api.setupStatus().then(setSetup).catch(() => {});
@@ -34,22 +51,24 @@ export function Home() {
 
   const last = projects[0];
   const rest = projects.slice(1);
-  // Second row: up to 3 cards. With more than 3 remaining, show 2 and a "+N" card.
-  const overflow = rest.length > 3;
-  const row2 = overflow ? rest.slice(0, 2) : rest;
+  // Below the cards: a compact list of up to 3 other repos, then "+N" for the rest.
+  const recent = rest.slice(0, 3);
+  const extra = rest.length - recent.length;
 
   return (
     <div className="home">
       <div className="bg">
-        <AsciiBackground />
+        {theme === "dark" ? <AsciiBackground /> : <DotFieldBackground />}
       </div>
-      {setup && !gate && (
-        <button className="acct-chip" onClick={() => setSetupOpen(true)} title={`${setup.email ?? ""}
-Claude Code ${setup.version ?? ""}`}>
-          <span className="acct-dot" />
-          Claude · {planName(setup)}
-        </button>
-      )}
+      <button className="home-gear" onClick={openSettings} title="Ajustes (Ctrl+,)" aria-label="Ajustes">
+        <IconGear size={18} />
+      </button>
+      {settingsRoot && <SettingsDialog root={settingsRoot} isRepo={false} global onClose={() => setSettingsRoot(null)} />}
+      <div className="home-tr">
+        {setup?.loggedIn && !gate && <HomeUsage />}
+        {setup && !gate && <AccountChip setup={setup} onManage={() => setSetupOpen(true)} />}
+      </div>
+      <UpdateChip />
       {setupOpen && setup && (
         <div className="setup-overlay" onMouseDown={(e) => e.target === e.currentTarget && setSetupOpen(false)}>
           <Setup status={setup} onStatus={setSetup} onClose={() => setSetupOpen(false)} />
@@ -76,19 +95,24 @@ Claude Code ${setup.version ?? ""}`}>
             </div>
           )}
 
-          {row2.map((p) => <ProjectCard key={p.id} p={p} onOpen={openProject} />)}
-          {overflow && (
-            <button className="hcard more" onClick={() => setModal("all")}>
-              <span className="more-n">+{rest.length - 2}</span>
-              <span className="hcard-sub">proyectos más</span>
-              <span className="more-stack">
-                {rest.slice(2, 6).map((p) => (
-                  <span key={p.id} className="p-av" style={{ "--h": hueOf(p.name) } as React.CSSProperties}>{initials(p.name)}</span>
-                ))}
-              </span>
-            </button>
-          )}
         </div>
+
+        {recent.length > 0 && (
+          <div className="recent">
+            <div className="recent-head">
+              <span>Recientes</span>
+              <button className="recent-all" onClick={() => setModal("all")}>Ver todos ({projects.length})</button>
+            </div>
+            {recent.map((p) => <RecentRow key={p.id} p={p} onOpen={openProject} />)}
+            {extra > 0 && (
+              <button className="recent-row more" onClick={() => setModal("all")}>
+                <span className="recent-name">+{extra} {extra === 1 ? "repo más" : "repos más"}</span>
+                <span className="recent-time">Ver todos ›</span>
+              </button>
+            )}
+          </div>
+        )}
+        {projects.length > 0 && <ActivityGraph projects={projects} />}
       </div>
       )}
 
@@ -151,6 +175,20 @@ function ActionCard({ icon, title, sub, onClick }: { icon: string; title: string
   );
 }
 
+/** One line in the "Recientes" list under the cards. */
+function RecentRow({ p, onOpen }: { p: Project; onOpen: (p: Project) => void }) {
+  const chats = p.tabs.length;
+  return (
+    <button className="recent-row" onClick={() => onOpen(p)} title={p.path}>
+      <span className="recent-name">{p.name}</span>
+      <span className="recent-path">{p.path}</span>
+      <span className="recent-time">
+        {chats === 0 ? "Sin chats" : `${chats} ${chats === 1 ? "chat" : "chats"}`} · {timeAgo(p.lastOpened)}
+      </span>
+    </button>
+  );
+}
+
 /** Project tile: a folder illustration with sheets peeking out, name and details below. */
 function ProjectCard({ p, highlight, onOpen }: { p: Project; highlight?: boolean; onOpen: (p: Project) => void }) {
   const chats = p.tabs.length;
@@ -190,9 +228,7 @@ function ProjectCard({ p, highlight, onOpen }: { p: Project; highlight?: boolean
         <span className="pf-back" />
         <span className="pf-paper s1" />
         <span className="pf-paper s2" />
-        <span className="pf-front">
-          <span className="p-av">{initials(p.name)}</span>
-        </span>
+        <span className="pf-front" />
       </span>
       <span className="p-name">{p.name}</span>
       <span className="p-meta">
@@ -365,38 +401,160 @@ function AddRepoModal({ onClose, onDone }: { onClose: () => void; onDone: (p: Pr
   );
 }
 
+/** "Ver todos": a Ctrl+P-style popup listing every repo, with search and keyboard navigation. */
 function AllProjectsModal({ projects, onClose, onOpen }: { projects: Project[]; onClose: () => void; onOpen: (p: Project) => void }) {
   const [q, setQ] = useState("");
-  const list = useMemo(
-    () => projects.filter((p) => (p.name + " " + p.path).toLowerCase().includes(q.toLowerCase())),
-    [projects, q],
-  );
+  const [sel, setSel] = useState(0);
+  const listRef = useRef<HTMLDivElement>(null);
+  const list = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    return needle ? projects.filter((p) => (p.name + " " + p.path).toLowerCase().includes(needle)) : projects;
+  }, [projects, q]);
+  useEffect(() => setSel(0), [q]);
+  useEffect(() => {
+    listRef.current?.querySelector<HTMLElement>(".palette-item.sel")?.scrollIntoView({ block: "nearest" });
+  }, [sel]);
+  const choose = (p?: Project) => {
+    if (!p) return;
+    onClose();
+    onOpen(p);
+  };
   return (
-    <ModalShell title={`Todos los proyectos (${projects.length})`} onClose={onClose}>
-      <input autoFocus className="search" placeholder="Buscar proyecto…" value={q} onChange={(e) => setQ(e.target.value)} />
-      <div className="plist">
-        {list.map((p) => (
-          <div key={p.id} className="prow" onClick={() => { onClose(); onOpen(p); }}>
-            <span className="avatar sm" style={{ "--h": hueOf(p.name) } as React.CSSProperties}>{initials(p.name)}</span>
-            <div className="prow-main">
-              <b>{p.name}</b>
-              <span className="muted small">{p.path}</span>
-            </div>
-            <span className="muted small">{timeAgo(p.lastOpened)}</span>
-            <button
-              className="ghost tiny"
-              title="Quitar de la lista (no borra archivos)"
-              onClick={(e) => {
-                e.stopPropagation();
-                if (confirm(`¿Quitar "${p.name}" de la lista? Los archivos no se borran.`)) api.removeProject(p.id);
-              }}
+    <div className="palette-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="palette repo-pal">
+        <input
+          autoFocus
+          placeholder={`Buscar entre ${projects.length} repos…`}
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") onClose();
+            else if (e.key === "ArrowDown") { e.preventDefault(); setSel((i) => Math.min(list.length - 1, i + 1)); }
+            else if (e.key === "ArrowUp") { e.preventDefault(); setSel((i) => Math.max(0, i - 1)); }
+            else if (e.key === "Enter") choose(list[sel]);
+          }}
+        />
+        <div className="palette-list" ref={listRef}>
+          {list.map((p, i) => (
+            <div
+              key={p.id}
+              className={`palette-item repo-item ${i === sel ? "sel" : ""}`}
+              onMouseEnter={() => setSel(i)}
+              onMouseDown={(e) => { e.preventDefault(); choose(p); }}
             >
-              Quitar
-            </button>
-          </div>
-        ))}
-        {!list.length && <div className="muted">Sin resultados</div>}
+              <span className="pi-label">{p.name}</span>
+              <span className="pi-hint">{p.path}</span>
+              <span className="repo-time">{timeAgo(p.lastOpened)}</span>
+              <button
+                className="repo-x"
+                title="Quitar de la lista (no borra archivos)"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (confirm(`¿Quitar "${p.name}" de la lista? Los archivos no se borran.`)) api.removeProject(p.id);
+                }}
+              >
+                ×
+              </button>
+            </div>
+          ))}
+          {!list.length && <div className="palette-empty">Sin resultados</div>}
+        </div>
+        <div className="ntp-foot">
+          <span><kbd>↑</kbd><kbd>↓</kbd> navegar</span>
+          <span><kbd>Enter</kbd> abrir</span>
+          <span><kbd>Esc</kbd> cerrar</span>
+        </div>
       </div>
-    </ModalShell>
+    </div>
+  );
+}
+
+/** Checks once at startup (installed app only) and offers the update in a corner chip. */
+function UpdateChip() {
+  const st = useUpdate();
+  useEffect(() => { if (!import.meta.env.DEV) checkForUpdate(); }, []);
+  if (st.phase === "available")
+    return <button className="upd-chip" onClick={installUpdate} title={st.notes ?? ""}><span className="upd-dot" />Nueva versión v{st.version} · Actualizar</button>;
+  if (st.phase === "downloading")
+    return <span className="upd-chip busy">Descargando v{st.version}{st.total ? ` · ${Math.round((st.done / st.total) * 100)}%` : "…"}</span>;
+  if (st.phase === "ready") return <span className="upd-chip busy">Reiniciando…</span>;
+  return null;
+}
+
+/** Plan usage at a glance (session + week); opens the detailed panel. */
+function HomeUsage() {
+  const { rate, loading, refresh } = useUsage();
+  const [open, setOpen] = useState(false);
+  const btn = useRef<HTMLButtonElement>(null);
+  const bar = (label: string, u?: number) => {
+    if (u == null) return null;
+    const pct = Math.round(u * 100);
+    return (
+      <span className="hu-item">
+        <span className="hu-label">{label}</span>
+        <span className={`hu-bar ${toneOf(pct)}`}><span style={{ width: `${Math.min(100, pct)}%` }} /></span>
+        <span className="hu-pct">{pct}%</span>
+      </span>
+    );
+  };
+  return (
+    <>
+      <button ref={btn} className={`home-usage ${open ? "open" : ""}`} onClick={() => setOpen((o) => !o)} title="Uso de tu plan de Claude">
+        {rate ? <>{bar("Sesión", rate.fiveHour?.utilization)}{bar("Semana", rate.sevenDay?.utilization)}</> : <span className="hu-label">Uso…</span>}
+        <span className="hu-caret">▾</span>
+      </button>
+      {open && btn.current && (
+        <UsagePopover anchor={btn.current} place="below" onClose={() => setOpen(false)}>
+          <UsageDetails rate={rate} loading={loading} onRefresh={refresh} />
+        </UsagePopover>
+      )}
+    </>
+  );
+}
+
+/** "Claude · Plan" chip: opens a dropdown with the account, like the usage panel. */
+function AccountChip({ setup, onManage }: { setup: SetupStatus; onManage: () => void }) {
+  const [open, setOpen] = useState(false);
+  const btn = useRef<HTMLButtonElement>(null);
+  const org = setup.orgName && !/'s Organization$/.test(setup.orgName) ? setup.orgName : null;
+  const manage = () => { setOpen(false); onManage(); };
+  return (
+    <>
+      <button ref={btn} className={`acct-chip ${open ? "open" : ""}`} onClick={() => setOpen((o) => !o)}>
+        <span className={`acct-dot ${setup.loggedIn ? "" : "off"}`} />
+        Claude · {setup.loggedIn ? planName(setup) : "Sin sesión"}
+      </button>
+      {open && btn.current && (
+        <UsagePopover anchor={btn.current} place="below" onClose={() => setOpen(false)}>
+          <div className="up">
+            <div className="up-head">
+              <span className="up-logo">✳</span>
+              <div className="up-title">
+                <b>Cuenta de Claude</b>
+                <span>{setup.loggedIn ? "Sesión iniciada en este equipo" : "No hay una sesión iniciada"}</span>
+              </div>
+            </div>
+            {setup.loggedIn && (
+              <div className="up-card">
+                <div className="ac-who">
+                  <span className="acct-av">{(setup.email ?? "?").slice(0, 1).toUpperCase()}</span>
+                  <div className="acct-txt">
+                    <b>{setup.email ?? "Cuenta de Claude"}</b>
+                    <span>{org ?? (setup.authMethod === "console" ? "API (Console)" : "Cuenta personal")}</span>
+                  </div>
+                </div>
+              </div>
+            )}
+            <div className="up-card ac-list">
+              <div className="up-row"><span className="ac-k">Plan</span><b>{planName(setup)}</b></div>
+              <div className="up-row"><span className="ac-k">Claude Code</span><b>{setup.version ? `v${setup.version}` : "—"}</b></div>
+              <div className="up-row"><span className="ac-k">Git</span><b>{setup.git ? `v${setup.git}` : "No instalado"}</b></div>
+            </div>
+            <button className="ac-btn" onClick={manage}>{setup.loggedIn ? "Cambiar de cuenta o cerrar sesión" : "Iniciar sesión"}</button>
+          </div>
+        </UsagePopover>
+      )}
+    </>
   );
 }

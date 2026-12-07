@@ -1,5 +1,6 @@
 // Monaco bundled locally (no CDN) with its language workers and the Celeste theme.
 import * as monaco from "monaco-editor";
+import { getTheme, onTheme, type Theme } from "../lib/theme";
 import EditorWorker from "monaco-editor/editor/editor.worker?worker";
 import JsonWorker from "monaco-editor/language/json/json.worker?worker";
 import CssWorker from "monaco-editor/language/css/css.worker?worker";
@@ -27,11 +28,11 @@ monaco.editor.defineTheme("celeste", {
     { token: "type", foreground: "8cc4ff" },
   ],
   colors: {
-    "editor.background": "#1c1c1e",
+    "editor.background": "#15171d",
     "editor.foreground": "#e4e4e7",
     "editorLineNumber.foreground": "#55555c",
     "editorLineNumber.activeForeground": "#b4b4bb",
-    "editor.lineHighlightBackground": "#26262a",
+    "editor.lineHighlightBackground": "#1d2029",
     "editor.lineHighlightBorder": "#00000000",
     "editor.selectionBackground": "#3d4a63",
     "editor.inactiveSelectionBackground": "#33394a",
@@ -42,8 +43,8 @@ monaco.editor.defineTheme("celeste", {
     "editorWidget.border": "#3a3a3e",
     "editorSuggestWidget.background": "#2a2a2d",
     "editorSuggestWidget.selectedBackground": "#3a3a40",
-    "editorGutter.background": "#1c1c1e",
-    "minimap.background": "#1c1c1e",
+    "editorGutter.background": "#15171d",
+    "minimap.background": "#15171d",
     "scrollbarSlider.background": "#ffffff14",
     "scrollbarSlider.hoverBackground": "#ffffff24",
     "diffEditor.insertedTextBackground": "#5fd4a826",
@@ -52,6 +53,47 @@ monaco.editor.defineTheme("celeste", {
     "diffEditor.removedLineBackground": "#ff6b7d14",
   },
 });
+
+monaco.editor.defineTheme("celeste-light", {
+  base: "vs",
+  inherit: true,
+  rules: [
+    { token: "comment", foreground: "6e7781", fontStyle: "italic" },
+    { token: "keyword", foreground: "c4432b" },
+    { token: "string", foreground: "1d7a4a" },
+    { token: "number", foreground: "7450d9" },
+    { token: "type", foreground: "2a5fd6" },
+  ],
+  colors: {
+    "editor.background": "#f8f8fc",
+    "editor.foreground": "#1c1e2b",
+    "editorLineNumber.foreground": "#a9acbd",
+    "editorLineNumber.activeForeground": "#4a4d63",
+    "editor.lineHighlightBackground": "#efeef8",
+    "editor.lineHighlightBorder": "#00000000",
+    "editor.selectionBackground": "#cfdcfb",
+    "editor.inactiveSelectionBackground": "#e2e7f6",
+    "editorCursor.foreground": "#c8623f",
+    "editorIndentGuide.background1": "#e6e4f1",
+    "editorIndentGuide.activeBackground1": "#c9c6dd",
+    "editorWidget.background": "#ffffff",
+    "editorWidget.border": "#dcdaea",
+    "editorSuggestWidget.background": "#ffffff",
+    "editorSuggestWidget.selectedBackground": "#e8edfc",
+    "editorGutter.background": "#f8f8fc",
+    "minimap.background": "#f8f8fc",
+    "scrollbarSlider.background": "#1e204218",
+    "scrollbarSlider.hoverBackground": "#1e20422c",
+    "diffEditor.insertedTextBackground": "#17936b2e",
+    "diffEditor.removedTextBackground": "#d63d542e",
+    "diffEditor.insertedLineBackground": "#17936b14",
+    "diffEditor.removedLineBackground": "#d63d5414",
+  },
+});
+
+const monacoTheme = (t: Theme) => (t === "light" ? "celeste-light" : "celeste");
+// setTheme is global in Monaco: every open editor follows.
+onTheme((t) => monaco.editor.setTheme(monacoTheme(t)));
 
 // Lenient TS/JS diagnostics: projects opened here often lack node_modules typings.
 monaco.typescript.typescriptDefaults.setDiagnosticsOptions({ noSemanticValidation: true });
@@ -76,7 +118,7 @@ export const viewLanguage = (lang: string) => (lang === "typescript" ? "ts-view"
 export { monaco };
 
 export const EDITOR_OPTIONS: monaco.editor.IStandaloneEditorConstructionOptions = {
-  theme: "celeste",
+  get theme() { return monacoTheme(getTheme()); },
   fontFamily: '"Cascadia Code", "JetBrains Mono", Consolas, monospace',
   fontSize: 13,
   lineHeight: 20,

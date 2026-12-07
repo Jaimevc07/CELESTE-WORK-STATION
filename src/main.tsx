@@ -5,6 +5,9 @@ import { Workspace } from "./workspace/Workspace";
 import { ChatWindow } from "./workspace/ChatWindow";
 import "highlight.js/styles/github-dark.css";
 import "./styles.css";
+import { initTheme } from "./lib/theme";
+
+initTheme();
 
 // Dev only: surface runtime errors on screen.
 if (import.meta.env.DEV) {

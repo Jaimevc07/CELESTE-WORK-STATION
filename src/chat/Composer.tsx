@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { effortName, modelName } from "../lib/models";
+import { EFFORTS, effortName, modelName } from "../lib/models";
+import { fileIcon } from "../workspace/icons";
+import { Lightbox } from "../ui/Lightbox";
 import { IconAsk, IconAutoEdit, IconBypass, IconPlan } from "../ui/icons";
 
 function ModeIcon({ mode }: { mode: string }) {
@@ -28,21 +30,53 @@ interface Props {
   mode: string;
   contextTokens?: number;
   loadFiles: () => Promise<string[]>;
-  onSend: (text: string, images: string[]) => void;
+  onSend: (text: string, images: Attachment[]) => void;
+  onEffortChange: (e: string) => void;
   onInterrupt: () => void;
   onModeChange: (m: string) => void;
   onModelChange: (m: string) => void;
   focusKey: number;
-  inject?: { text: string; nonce: number } | null;
+  inject?: { text: string; file?: string; nonce: number } | null;
   chips?: { icon: string; label: string; title?: string }[];
   effort?: string | null;
 }
 
+const Check = () => (
+  <svg className="cx-check" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" /></svg>
+);
+
 type Menu = { type: "slash" | "file"; query: string; start: number } | null;
+
+/** An attached image and the name it is referred to by in the message text. */
+export interface Attachment { src: string; name: string }
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Mirror of the textarea content with image names and @mentions colored (drawn behind the transparent text). */
+function Highlighted({ text, names }: { text: string; names: string[] }) {
+  const parts: React.ReactNode[] = [];
+  const alts = [...names.map(escapeRe), "(?<=^|\\s)@[^\\s]+"];
+  const re = new RegExp(alts.join("|"), "g");
+  let last = 0, m: RegExpExecArray | null, k = 0;
+  while ((m = re.exec(text))) {
+    if (!m[0]) { re.lastIndex++; continue; }
+    if (m.index > last) parts.push(text.slice(last, m.index));
+    parts.push(<mark key={k++} className={m[0].startsWith("@") ? "hl-mention" : "hl-image"}>{m[0]}</mark>);
+    last = m.index + m[0].length;
+  }
+  parts.push(text.slice(last) + "\n"); // trailing newline keeps the mirror as tall as the textarea
+  return <>{parts}</>;
+}
 
 export function Composer(p: Props) {
   const [text, setText] = useState("");
-  const [images, setImages] = useState<string[]>([]);
+  const [images, setImages] = useState<Attachment[]>([]);
+  /** Files the user is working on (shown as tags, referenced when sending). */
+  const [ctxFiles, setCtxFiles] = useState<string[]>([]);
+  const [preview, setPreview] = useState<Attachment | null>(null);
+  const imgCounter = useRef(0);
+  const usedNames = useRef(new Set<string>());
+  const mirror = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<Menu>(null);
   const [sel, setSel] = useState(0);
   const [files, setFiles] = useState<string[] | null>(null);
@@ -52,6 +86,12 @@ export function Composer(p: Props) {
   useEffect(() => ta.current?.focus(), [p.focusKey]);
   useEffect(() => {
     if (!p.inject) return;
+    const f = p.inject.file;
+    if (f) {
+      setCtxFiles((fs) => (fs.includes(f) ? fs : [...fs, f]));
+      requestAnimationFrame(() => ta.current?.focus());
+      return;
+    }
     setText((t) => (t && !t.endsWith(" ") ? t + " " : t) + p.inject!.text);
     requestAnimationFrame(() => {
       const el = ta.current;
@@ -119,19 +159,54 @@ export function Composer(p: Props) {
   const send = () => {
     const t = text.trim();
     if ((!t && !images.length) || p.disabled) return;
-    p.onSend(t, images);
+    const refs = ctxFiles.map((f) => (/\s/.test(f) ? `"${f}"` : `@${f}`));
+    const prefix = refs.length ? `[${refs.length > 1 ? "Archivos en los que estoy trabajando" : "Archivo en el que estoy trabajando"}: ${refs.join(", ")}]\n\n` : "";
+    p.onSend(prefix + t, images);
     setText("");
+    setCtxFiles([]);
     setImages([]);
+    usedNames.current.clear();
     setMenu(null);
+  };
+
+  /** Insert text at the caret (with spaces around it) and keep the caret after it. */
+  const insertAtCaret = (insert: string) => {
+    const el = ta.current;
+    setText((t) => {
+      const pos = el && document.activeElement === el ? el.selectionStart : t.length;
+      const before = t.slice(0, pos), after = t.slice(pos);
+      const chunk = (before && !/\s$/.test(before) ? " " : "") + insert + (after.startsWith(" ") ? "" : " ");
+      const caret = before.length + chunk.length;
+      requestAnimationFrame(() => { el?.focus(); el?.setSelectionRange(caret, caret); });
+      return before + chunk + after;
+    });
   };
 
   const addFiles = (list: FileList | File[]) => {
     for (const f of Array.from(list)) {
       if (!f.type.startsWith("image/")) continue;
+      const ext = (f.type.split("/")[1] || "png").replace("jpeg", "jpg");
+      // Clipboard images all come as "image.png": number them instead.
+      const generic = !f.name || /^image\.\w+$/i.test(f.name);
+      // Pick the name now (synchronously) so several files dropped at once get distinct names.
+      let name = generic ? `imagen${++imgCounter.current}.${ext}` : f.name.replace(/\s+/g, "_");
+      const base = name;
+      for (let n = 2; usedNames.current.has(name); n++) name = base.replace(/(\.\w+)?$/, `-${n}$1`);
+      usedNames.current.add(name);
       const r = new FileReader();
-      r.onload = () => setImages((imgs) => [...imgs, r.result as string]);
+      r.onload = () => {
+        setImages((imgs) => [...imgs, { src: r.result as string, name }]);
+        insertAtCaret(name);
+      };
       r.readAsDataURL(f);
     }
+  };
+
+  const removeImage = (i: number) => {
+    const name = images[i]?.name;
+    if (name) usedNames.current.delete(name);
+    setImages((im) => im.filter((_, j) => j !== i));
+    if (name) setText((t) => t.split(name).join("").replace(/ {2,}/g, " ").trimStart());
   };
 
   const onKey = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -157,9 +232,12 @@ export function Composer(p: Props) {
     (effortName(p.effort) ? ` · ${effortName(p.effort)}` : "");
   const ctxPct = p.contextTokens ? Math.min(100, Math.round((p.contextTokens / 200_000) * 100)) : null;
 
+  const modelShort = p.models.find((m) => m.value === p.model)?.displayName ?? modelName(p.model) ?? (p.model && p.model !== "default" ? p.model : "Predeterminado");
+  const ctxInfo = p.chips?.map((c) => c.label).join(" · ");
+
   return (
     <div
-      className={`composer mode-${p.mode}`}
+      className={`composer cx-composer mode-${p.mode}`}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
@@ -169,16 +247,8 @@ export function Composer(p: Props) {
           if (t) setText((x) => (x && !x.endsWith(" ") ? x + " " : x) + t);
         }
       }}
+      onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); ta.current?.focus(); } }}
     >
-      {p.chips && p.chips.length > 0 && (
-        <div className="chips">
-          {p.chips.map((c) => (
-            <span key={c.label} className="chip-ctx" title={c.title}>
-              <span className="chip-ico">{c.icon}</span>{c.label}
-            </span>
-          ))}
-        </div>
-      )}
       {menu && items.length > 0 && (
         <div className="menu">
           {items.map((it, i) => (
@@ -189,71 +259,116 @@ export function Composer(p: Props) {
           ))}
         </div>
       )}
+      {ctxFiles.length > 0 && (
+        <div className="cx-files">
+          {ctxFiles.map((f) => (
+            <span key={f} className="cx-file" title={`Trabajando en ${f}`}>
+              {fileIcon(f.split("/").pop() ?? f)}
+              <span className="cx-file-name">{f.split("/").pop()}</span>
+              <button onClick={() => setCtxFiles((fs) => fs.filter((x) => x !== f))} title="Quitar">×</button>
+            </span>
+          ))}
+        </div>
+      )}
       {images.length > 0 && (
         <div className="thumbs">
-          {images.map((src, i) => (
-            <div key={i} className="thumb">
-              <img src={src} />
-              <button onClick={() => setImages((im) => im.filter((_, j) => j !== i))}>×</button>
+          {images.map((img, i) => (
+            <div key={img.name} className="thumb" title={img.name}>
+              <img src={img.src} onClick={() => setPreview(img)} title="Ver imagen" />
+              <span className="thumb-name">{img.name}</span>
+              <button onClick={() => removeImage(i)} title="Quitar imagen">×</button>
             </div>
           ))}
         </div>
       )}
-      <textarea
-        ref={ta}
-        rows={1}
-        value={text}
-        placeholder={p.disabled ? "Iniciando Claude…" : p.busy ? "Claude está trabajando… puedes escribir y se pondrá en cola" : "Describe una tarea o haz una pregunta   ·   / comandos   @ archivos"}
-        onChange={(e) => { setText(e.target.value); setSel(0); detectMenu(e.target.value, e.target.selectionStart); }}
-        onKeyDown={onKey}
-        onClick={(e) => detectMenu(text, (e.target as HTMLTextAreaElement).selectionStart)}
-        onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); addFiles(e.clipboardData.files); } }}
-      />
-      <div className="composer-bar">
-        <label className="tool-btn" title="Adjuntar imagen (también puedes pegarla o arrastrarla)">
-          ＋
-          <input type="file" accept="image/*" multiple hidden onChange={(e) => e.target.files && addFiles(e.target.files)} />
+      {preview && <Lightbox src={preview.src} name={preview.name} onClose={() => setPreview(null)} />}
+      <div className="ta-wrap">
+        <div className="ta-mirror" ref={mirror} aria-hidden>
+          <Highlighted text={text} names={images.map((i) => i.name)} />
+        </div>
+        <textarea
+          ref={ta}
+          onScroll={(e) => { if (mirror.current) mirror.current.scrollTop = e.currentTarget.scrollTop; }}
+          rows={1}
+          value={text}
+          placeholder={p.disabled ? "Iniciando Claude…" : p.busy ? "Claude está trabajando… escribe y se pondrá en cola" : "Pregunta lo que quieras · / comandos · @ archivos"}
+          onChange={(e) => { setText(e.target.value); setSel(0); detectMenu(e.target.value, e.target.selectionStart); }}
+          onKeyDown={onKey}
+          onClick={(e) => detectMenu(text, (e.target as HTMLTextAreaElement).selectionStart)}
+          onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); addFiles(e.clipboardData.files); } }}
+        />
+      </div>
+      <div className="cx-bar">
+        <label className="cx-icon" title="Adjuntar imagen (también puedes pegarla o arrastrarla)">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"><path d="M8 3v10M3 8h10" /></svg>
+          <input type="file" accept="image/*" multiple hidden onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ""; }} />
         </label>
         <div className="picker">
-          <button className={`mode-btn ${p.mode}`} onClick={() => setOpenPicker(openPicker === "mode" ? null : "mode")} title={`${mode.label} — ${mode.hint} (Shift+Tab para cambiar)`}>
+          <button className={`cx-icon cx-mode ${p.mode} ${openPicker === "mode" ? "open" : ""}`} onClick={() => setOpenPicker(openPicker === "mode" ? null : "mode")} title={`${mode.label} — ${mode.hint} (Shift+Tab para cambiar)`}>
             <ModeIcon mode={p.mode} />
           </button>
           {openPicker === "mode" && (
-            <div className="pop" onMouseLeave={() => setOpenPicker(null)}>
+            <div className="cx-pop" onMouseLeave={() => setOpenPicker(null)}>
+              <span className="cx-pop-label">Permisos</span>
               {MODES.map((m) => (
-                <button key={m.value} className={`mode-opt ${m.value} ${m.value === p.mode ? "sel" : ""}`} onClick={() => { p.onModeChange(m.value); setOpenPicker(null); }}>
-                  <span className="mode-opt-ico"><ModeIcon mode={m.value} /></span>
-                  <span className="mode-opt-txt"><b>{m.label}</b><span>{m.hint}</span></span>
+                <button key={m.value} className={`cx-opt ${m.value} ${m.value === p.mode ? "sel" : ""}`} onClick={() => { p.onModeChange(m.value); setOpenPicker(null); }}>
+                  <span className="cx-opt-ico"><ModeIcon mode={m.value} /></span>
+                  <span className="cx-opt-txt"><b>{m.label}</b><small>{m.hint}</small></span>
+                  {m.value === p.mode && <Check />}
                 </button>
               ))}
             </div>
           )}
         </div>
         <div className="picker">
-          <button className="pill" onClick={() => setOpenPicker(openPicker === "model" ? null : "model")} title="Modelo">
-            <span className="model-ico">✳</span>{modelLabel}<span className="caret">▾</span>
+          <button className="cx-chip" onClick={() => setOpenPicker(openPicker === "model" ? null : "model")} title={`Modelo: ${modelLabel}`}>
+            <span className="cx-spark">✳</span>
+            <span className="cx-model">{modelShort}</span>
+            {effortName(p.effort) && <span className="cx-effort">{effortName(p.effort)}</span>}
           </button>
           {openPicker === "model" && (
-            <div className="pop" onMouseLeave={() => setOpenPicker(null)}>
-              {p.models.map((m) => (
-                <button key={m.value} className={m.value === p.model ? "sel" : ""} onClick={() => { p.onModelChange(m.value); setOpenPicker(null); }}>
-                  <b>{m.displayName}</b>{m.description && <span>{m.description}</span>}
-                </button>
-              ))}
+            <div className="cx-pop cx-model-pop" onMouseLeave={() => setOpenPicker(null)}>
+              <span className="cx-pop-label">Razonamiento</span>
+              <div className="cx-effort-seg" style={{ ["--n" as any]: EFFORTS.length }}>
+                {EFFORTS.map((e) => (
+                  <button key={e.value} className={(p.effort ?? "") === e.value ? "on" : ""} onClick={() => p.onEffortChange(e.value)} title={e.label}>
+                    {e.label}
+                  </button>
+                ))}
+              </div>
+              <span className="cx-pop-label">Modelo</span>
+              <div className="cx-pop-list">
+                {p.models.map((m) => (
+                  <button key={m.value} className={`cx-opt ${m.value === p.model ? "sel" : ""}`} onClick={() => { p.onModelChange(m.value); setOpenPicker(null); }}>
+                    <span className="cx-opt-txt"><b>{m.displayName}</b>{m.description && <small>{m.description}</small>}</span>
+                    {m.value === p.model && <Check />}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
         </div>
-        <div className="spacer" />
-        {!p.busy && text.trim() && <span className="kbd-hint"><kbd>Enter</kbd> enviar · <kbd>Shift+Enter</kbd> nueva línea</span>}
-        {ctxPct != null && (
-          <span className="ctx" title={`${p.contextTokens?.toLocaleString()} tokens de contexto`}>
-            <span className="ctx-bar"><span style={{ width: `${ctxPct}%` }} /></span>{ctxPct}%
+        <span className="spacer" />
+        {!p.busy && text.trim() ? (
+          <span className="cx-meta kbd-hint"><kbd>Enter</kbd> enviar · <kbd>Shift+Enter</kbd> nueva línea</span>
+        ) : (
+          <span className="cx-meta" title={p.chips?.map((c) => c.title ?? c.label).join(" · ")}>
+            {ctxInfo}
+            {ctxPct != null && (
+              <span className="ctx" title={`${p.contextTokens?.toLocaleString()} tokens de contexto`}>
+                <span className="ctx-bar"><span style={{ width: `${ctxPct}%` }} /></span>{ctxPct}%
+              </span>
+            )}
           </span>
         )}
         {p.busy ? (
-          <button className="send stop" onClick={p.onInterrupt} title="Detener (Esc)">■</button>
+          <button className="cx-send stop" onClick={p.onInterrupt} title="Detener (Esc)">
+            <svg width="10" height="10" viewBox="0 0 10 10"><rect width="10" height="10" rx="2" fill="currentColor" /></svg>
+          </button>
         ) : (
-          <button className="send" onClick={send} disabled={p.disabled || (!text.trim() && !images.length)} title="Enviar (Enter)">↑</button>
+          <button className="cx-send" onClick={send} disabled={p.disabled || (!text.trim() && !images.length)} title="Enviar (Enter)">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" /></svg>
+          </button>
         )}
       </div>
     </div>

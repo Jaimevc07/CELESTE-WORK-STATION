@@ -12,7 +12,8 @@ export type Entry =
   | { kind: "text"; id: string; text: string; streaming?: boolean; msgId?: string; parent?: string | null }
   | { kind: "thinking"; id: string; text: string; streaming?: boolean; msgId?: string; parent?: string | null }
   | { kind: "tool"; id: string; name: string; input: any; result?: ToolResult; parent?: string | null }
-  | { kind: "notice"; id: string; text: string; tone: "info" | "error" | "success"; parent?: string | null };
+  | { kind: "notice"; id: string; text: string; tone: "info" | "error" | "success"; parent?: string | null }
+  | { kind: "divider"; id: string; text: string; parent?: string | null };
 
 export interface PermissionRequest {
   requestId: string;
@@ -224,7 +225,14 @@ function applyStream(state: ChatState, msg: any): ChatState {
 export function chatReducer(state: ChatState, action: ChatAction): ChatState {
   switch (action.type) {
     case "clear":
-      return { ...initialChat, status: state.status, model: state.model, permissionMode: state.permissionMode };
+      // Keep what was said; mark where Claude's context starts over.
+      return {
+        ...initialChat,
+        status: state.status,
+        model: state.model,
+        permissionMode: state.permissionMode,
+        entries: [...finalizeStreaming(state.entries), { kind: "divider", id: nid("d"), text: "Contexto reiniciado (/clear)" }],
+      };
     case "status":
       return {
         ...state,
@@ -253,7 +261,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       let entries: Entry[] = [];
       for (const line of action.lines) {
         if (line.isSidechain) continue;
-        if (line.type === "assistant") entries = applyAssistant(entries, line, line.parent_tool_use_id ?? null);
+        if (line.type === "celeste_divider") entries = [...entries, { kind: "divider", id: nid("d"), text: "Contexto reiniciado (/clear)" }];
+        else if (line.type === "assistant") entries = applyAssistant(entries, line, line.parent_tool_use_id ?? null);
         else if (line.type === "user") entries = applyUser(entries, line, true);
         else if (line.type === "system" && line.subtype === "compact_boundary")
           entries = [...entries, { kind: "notice", id: nid("n"), text: "Conversación compactada", tone: "info" }];

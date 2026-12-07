@@ -2,9 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { listen } from "@tauri-apps/api/event";
 import { getAllWindows, getCurrentWindow } from "@tauri-apps/api/window";
 import { openPath } from "@tauri-apps/plugin-opener";
-import { api, baseName, dirName, hueOf, initials, normPath, uid, type GitStatus, type Project, type TabMeta } from "../lib/api";
+import { api, baseName, dirName, normPath, relativeTo, uid, type GitStatus, type Project, type SessionInfo, type TabMeta } from "../lib/api";
 import { ChatPanel, type TabActivity } from "../chat/ChatPanel";
 import { EditorArea, type EditorTarget } from "../editor/EditorArea";
+import { DocumentView, docKind } from "../docs/DocumentView";
 import { closeFile, isDirty, onFilesChanged, syncFromDisk } from "../editor/models";
 import { WorkspaceCtx, type WorkspaceApi } from "./ctx";
 import { FileTree } from "./FileTree";
@@ -17,12 +18,15 @@ import { NewTabDialog } from "./NewTabDialog";
 import { SplitPicker } from "./SplitPicker";
 import { UsageFooter } from "./UsageFooter";
 import { DEFAULT_EFFORT, DEFAULT_MODEL } from "../lib/models";
-import { IconChatPlus, IconFolder, IconGit, IconGoto, IconHome, IconPencil, IconSearch, IconSidebar, IconSplit, IconTerminal } from "../ui/icons";
+import { IconChatPlus, IconFolder, IconGear, IconGit, IconGoto, IconHistory, IconHome, IconPencil, IconSearch, IconSidebar, IconSplit, IconTerminal } from "../ui/icons";
+import { HistoryPanel } from "./HistoryPanel";
+import { trackProject } from "../lib/activity";
+import { SettingsDialog } from "./SettingsDialog";
 import { handoffKey } from "./ChatWindow";
 
 const DEFAULT_LABEL = "Nuevo chat";
 
-type SidePanel = "files" | "search" | "git";
+type SidePanel = "files" | "search" | "git" | "history";
 type Focus = "chat" | "file";
 type DropZone = "tabs" | "split" | "out" | "none";
 const MAX_PANES = 3;
@@ -32,9 +36,10 @@ interface FileTab { key: string; kind: "file" | "diff"; path: string }
 
 const fileKey = (kind: string, path: string) => `${kind}:${normPath(path)}`;
 
-function newChat(n: number, opts?: { label?: string; model?: string; effort?: string }): TabMeta {
+function newChat(n: number, opts?: { label?: string; model?: string; effort?: string; sessionId?: string }): TabMeta {
   return {
     id: uid(),
+    sessionId: opts?.sessionId ?? null,
     label: opts?.label || (n ? `${DEFAULT_LABEL} ${n + 1}` : DEFAULT_LABEL),
     permissionMode: "default",
     model: opts?.model ?? DEFAULT_MODEL,
@@ -63,9 +68,12 @@ export function Workspace({ projectId }: { projectId: string }) {
   const [editing, setEditing] = useState<string | null>(null);
   const [tabsMenu, setTabsMenu] = useState(false);
   const [newTab, setNewTab] = useState<null | "chat" | "terminal" | "file">(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   // Chats popped out into their own window (their process runs there).
   const [detached, setDetached] = useState<Set<string>>(new Set());
   // Tabs shown side by side ("c:<chat>" / "f:<file key>"), and the focused one.
+  // Opens and minutes of use, for the activity graph on the home screen.
+  useEffect(() => trackProject(projectId), [projectId]);
   const groupsKey = `celeste.splits.${projectId}`;
   const [cur, setCur] = useState<string | null>(null);
   const [groups, setGroups] = useState<string[][]>(() => { try { return JSON.parse(localStorage.getItem(groupsKey) || "[]"); } catch { return []; } });
@@ -217,7 +225,7 @@ export function Workspace({ projectId }: { projectId: string }) {
   const addPane = () => setSplitPick(true);
 
   const addChat = () => setNewTab("chat");
-  const createChat = (opts: { label?: string; model?: string; effort?: string }) => {
+  const createChat = (opts: { label?: string; model?: string; effort?: string; sessionId?: string }) => {
     const t = newChat(chats.length, opts);
     setChats((ts) => [...ts, t]);
     show(ck(t.id));
@@ -233,6 +241,13 @@ export function Workspace({ projectId }: { projectId: string }) {
     const next = vis[Math.min(Math.max(idx, 0), vis.length - 1)].id;
     if (activeChat === id) setActiveChat(next);
     vacate(ck(id), ck(next));
+  };
+  /** Reopens a past conversation: focus its tab if one holds it, else a new tab resumes it. */
+  const openSession = (s: SessionInfo) => {
+    const t = chats.find((c) => c.sessionId === s.id) ?? chats.find((c) => c.pastSessions?.includes(s.id));
+    if (t) { showChat(t.id); return; }
+    const label = s.title.length > 28 ? s.title.slice(0, 28) + "…" : s.title;
+    createChat({ label, sessionId: s.id });
   };
   const showChat = (id: string) => {
     if (detached.has(id)) {
@@ -267,7 +282,7 @@ export function Workspace({ projectId }: { projectId: string }) {
   };
 
   // Latest handlers for listeners, drags and stable callbacks that outlive a render.
-  const live = useRef({ splitRight, popOut, onReattach, patchChat, show, addPane, openFile: (_p: string, _l?: number, _c?: number, _k?: "file" | "diff") => {} });
+  const live = useRef({ splitRight, popOut, onReattach, patchChat, show, addPane, groupOf, curKey, openFile: (_p: string, _l?: number, _c?: number, _k?: "file" | "diff") => {} });
 
   // Popped-out chat windows report back here.
   useEffect(() => {
@@ -330,13 +345,27 @@ export function Workspace({ projectId }: { projectId: string }) {
     [activeChat],
   );
 
+  const askAbout = useCallback(
+    (path: string) => {
+      if (!activeChat) return;
+      const c = ck(activeChat), f = fk(fileKey("file", path));
+      const L = live.current;
+      if (L.groupOf(f)?.includes(c)) L.show(c);
+      else if (L.curKey === f) L.splitRight(c);
+      else L.show(c);
+      const rel = (relativeTo(root, path) ?? path).replace(/\\/g, "/");
+      setTimeout(() => window.dispatchEvent(new CustomEvent("celeste-insert", { detail: { tabId: activeChat, file: rel } })), 60);
+    },
+    [activeChat, root],
+  );
+
   const showPanel = (p: SidePanel) => {
     setSideOpen(true);
     setPanel(p);
     if (p === "search") setSearchFocus((k) => k + 1);
   };
 
-  live.current = { splitRight, popOut, onReattach, patchChat, show, addPane, openFile };
+  live.current = { splitRight, popOut, onReattach, patchChat, show, addPane, groupOf, curKey, openFile };
 
   // ── Tab drag: reorder in the bar, drop on the right half to split, drop outside to pop out ──
   const reorder = (kind: "chat" | "file", id: string, x: number) => {
@@ -426,6 +455,8 @@ export function Workspace({ projectId }: { projectId: string }) {
       { id: "files", label: "Ver explorador de archivos", hint: "Ctrl+Shift+E", run: () => showPanel("files") },
       { id: "search", label: "Buscar en el proyecto", hint: "Ctrl+Shift+F", run: () => showPanel("search") },
       { id: "git", label: "Ver control de código (Git)", hint: "Ctrl+Shift+G", run: () => showPanel("git") },
+      { id: "history", label: "Historial de chats del proyecto", run: () => showPanel("history") },
+      { id: "settings", label: "Ajustes (tema, cuentas, MCP)", hint: "Ctrl+,", run: () => setSettingsOpen(true) },
       { id: "home", label: "Ir a la pantalla de inicio", run: () => api.openHomeWindow() },
       { id: "explorer", label: "Abrir carpeta en el Explorador de Windows", run: () => openPath(root) },
       { id: "pull", label: "Git: Pull", run: () => api.git(root, ["pull", "--ff-only"]).then((r) => { toast(r.ok ? "Pull completado" : r.stderr, r.ok ? "info" : "error"); refreshGit(); }) },
@@ -451,6 +482,7 @@ export function Workspace({ projectId }: { projectId: string }) {
       else if (k === "f" && e.shiftKey) showPanel("search");
       else if (k === "e" && e.shiftKey) showPanel("files");
       else if (k === "g" && e.shiftKey) showPanel("git");
+      else if (k === ",") { e.preventDefault(); setSettingsOpen(true); }
       else if (k === "w") {
         if (focus === "file" && activeFile) closeFileTab(activeFile);
         else if (activeChat) closeChat(activeChat);
@@ -480,8 +512,8 @@ export function Workspace({ projectId }: { projectId: string }) {
   };
 
   const wsApi: WorkspaceApi = useMemo(
-    () => ({ root, openFile, openDiff, git, refreshGit, fsVersion, changedDirs, insertInChat, toast }),
-    [root, openFile, openDiff, git, refreshGit, fsVersion, changedDirs, insertInChat, toast],
+    () => ({ root, openFile, openDiff, git, refreshGit, fsVersion, changedDirs, insertInChat, askAbout, toast }),
+    [root, openFile, openDiff, git, refreshGit, fsVersion, changedDirs, insertInChat, askAbout, toast],
   );
 
   if (error) return <div className="fatal">No se pudo abrir el proyecto: {error}</div>;
@@ -498,9 +530,6 @@ export function Workspace({ projectId }: { projectId: string }) {
         {!sideOpen && (
           <aside className="rail">
             <button className="rail-btn" onClick={() => setSideOpen(true)} title="Expandir barra lateral (Ctrl+B)"><IconSidebar size={17} /></button>
-            <button className="rail-proj" onClick={() => setSideOpen(true)} title={project.name}>
-              <span className="avatar xs" style={{ "--h": hueOf(project.name) } as React.CSSProperties}>{initials(project.name)}</span>
-            </button>
             <div className="rail-sep" />
             <button className="rail-btn" onClick={addChat} title="Nuevo chat (Ctrl+T)"><IconChatPlus size={17} /></button>
             <button className="rail-btn" onClick={() => setPalette("")} title="Ir a archivo (Ctrl+P)"><IconGoto size={17} /></button>
@@ -527,6 +556,7 @@ export function Workspace({ projectId }: { projectId: string }) {
               ))}
             </div>
             <span className="spacer" />
+            <button className="rail-btn" onClick={() => setSettingsOpen(true)} title="Ajustes (Ctrl+,)"><IconGear size={17} /></button>
             <button className="rail-btn" onClick={() => api.openHomeWindow()} title="Inicio"><IconHome size={17} /></button>
           </aside>
         )}
@@ -535,7 +565,6 @@ export function Workspace({ projectId }: { projectId: string }) {
           <aside className="sb" style={{ width: sideW }}>
             <div className="sb-head">
               <button className="proj-switch" onClick={() => setSwitcher((s) => !s)}>
-                <span className="avatar xs" style={{ "--h": hueOf(project.name) } as React.CSSProperties}>{initials(project.name)}</span>
                 <span className="proj-name">{project.name}</span>
                 <span className="muted">⌄</span>
               </button>
@@ -546,7 +575,6 @@ export function Workspace({ projectId }: { projectId: string }) {
                   <div className="sw-sep" />
                   {projects.map((p) => (
                     <button key={p.id} className={p.id === projectId ? "on" : ""} onClick={() => { setSwitcher(false); if (p.id !== projectId) api.openProjectWindow(p.id); }}>
-                      <span className="avatar xs" style={{ "--h": hueOf(p.name) } as React.CSSProperties}>{initials(p.name)}</span>
                       {p.name}
                     </button>
                   ))}
@@ -568,12 +596,16 @@ export function Workspace({ projectId }: { projectId: string }) {
               <button className={panel === "git" ? "on" : ""} onClick={() => showPanel("git")}>
                 Git{changesCount > 0 && <span className="seg-badge">{changesCount}</span>}
               </button>
+              <button className={panel === "history" ? "on" : ""} onClick={() => showPanel("history")} title="Historial de chats">
+                <IconHistory size={13} />
+              </button>
             </div>
 
             <div className="sb-panel">
               <div style={{ display: panel === "files" ? "block" : "none" }}><FileTree activePath={curFile?.path} /></div>
               {panel === "search" && <SearchPanel focusKey={searchFocus} />}
               {panel === "git" && <GitPanel />}
+              {panel === "history" && <HistoryPanel root={root} chats={chats} onOpen={openSession} refreshKey={chats.length} />}
             </div>
 
             <div className="sb-section">
@@ -607,6 +639,7 @@ export function Workspace({ projectId }: { projectId: string }) {
 
             <div className="sb-foot">
               <button onClick={() => api.openHomeWindow()} title="Inicio">⌂</button>
+              <button className="foot-gear" onClick={() => setSettingsOpen(true)} title="Ajustes (Ctrl+,)"><IconGear size={15} /></button>
               {git?.isRepo && <span className="foot-branch" onClick={() => showPanel("git")}>⑂ {git.branch}</span>}
               <span className="spacer" />
               <span className="muted small">{project.path.length > 34 ? "…" + project.path.slice(-33) : project.path}</span>
@@ -728,11 +761,15 @@ export function Workspace({ projectId }: { projectId: string }) {
                     </div>
                   )}
                   <div className="pane editor-pane">
-                    <EditorArea
-                      target={{ kind: f.kind, path: f.path, reveal: k === curKey ? reveal : undefined }}
-                      root={root}
-                      onError={(m) => toast(m, "error")}
-                    />
+                    {f.kind === "file" && docKind(f.path) ? (
+                      <DocumentView path={f.path} root={root} onError={(m) => toast(m, "error")} />
+                    ) : (
+                      <EditorArea
+                        target={{ kind: f.kind, path: f.path, reveal: k === curKey ? reveal : undefined }}
+                        root={root}
+                        onError={(m) => toast(m, "error")}
+                      />
+                    )}
                   </div>
                 </div>
               );
@@ -776,12 +813,13 @@ export function Workspace({ projectId }: { projectId: string }) {
               )}
             />
           )}
-          <div style={{ height: termOpen ? termH : 0, display: termOpen ? "flex" : "none", flex: "none" }}>
+          <div style={{ height: termOpen ? termH : 0, display: termOpen ? "flex" : "none", flex: "0 1 auto", minHeight: termOpen ? 90 : 0 }}>
             <TerminalPanel cwd={root} visible={termOpen} onClose={() => setTermOpen(false)} newReq={newTerm} />
           </div>
           <UsageFooter activeChat={activeChat} />
         </main>
 
+        {settingsOpen && <SettingsDialog root={root} isRepo={!!git?.isRepo} onClose={() => setSettingsOpen(false)} />}
         {newTab && (
           <NewTabDialog
             root={root}

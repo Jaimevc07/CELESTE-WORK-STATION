@@ -11,6 +11,8 @@ export interface WorkspaceApi {
   fsVersion: number;
   changedDirs: Set<string>;
   insertInChat: (text: string) => void;
+  /** Shows the active chat beside an open file and references it in the composer. */
+  askAbout?: (path: string) => void;
   toast: (msg: string, tone?: "info" | "error") => void;
 }
 

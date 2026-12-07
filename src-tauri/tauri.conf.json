@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Celeste Work Station",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "identifier": "com.celeste.workstation",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -20,7 +20,17 @@
         "minHeight": 520,
         "theme": "Dark",
         "transparent": true,
-        "windowEffects": { "effects": ["acrylic"], "color": [16, 16, 18, 40] },
+        "windowEffects": {
+          "effects": [
+            "acrylic"
+          ],
+          "color": [
+            16,
+            16,
+            18,
+            40
+          ]
+        },
         "center": true
       }
     ],
@@ -37,6 +47,34 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "createUpdaterArtifacts": true,
+    "windows": {
+      "nsis": {
+        "installerIcon": "icons/icon.ico",
+        "headerImage": "installer/nsis-header.bmp",
+        "sidebarImage": "installer/nsis-sidebar.bmp",
+        "languages": [
+          "Spanish"
+        ],
+        "displayLanguageSelector": false
+      },
+      "wix": {
+        "language": "es-ES",
+        "bannerPath": "installer/wix-banner.bmp",
+        "dialogImagePath": "installer/wix-dialog.bmp"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDhBRTlBRkZDQ0U4NjkzNDEKUldSQms0Yk8vSy9waWc2ZW15cnJKbGdneFJHODRXeGhUZlhrdnVoUFBFYyt0ZnpXS255MForSVEK",
+      "endpoints": [
+        "https://github.com/Jaimevc07/CELESTE-WORK-STATION/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

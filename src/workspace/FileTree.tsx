@@ -3,8 +3,12 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api, baseName, dirName, joinPath, normPath, relativeTo, type DirEntry } from "../lib/api";
 import { useWorkspace } from "./ctx";
 import { fileIcon } from "./icons";
+import { folderIconUrl } from "./symbols";
 
 type Menu = { x: number; y: number; entry: DirEntry | null } | null;
+
+/** Folder icon from the Symbols theme (special folders like src/, components/ get their own). */
+const FolderIcon = ({ name }: { name: string }) => <img className="ficon sym" src={folderIconUrl(name)} alt="" draggable={false} />;
 type Draft = { parent: string; dir: boolean } | null;
 
 export function FileTree({ activePath }: { activePath?: string | null }) {
@@ -32,6 +36,22 @@ export function FileTree({ activePath }: { activePath?: string | null }) {
     const segs = rel.split("/");
     for (let i = 1; i < segs.length; i++) gitDirs.add(segs.slice(0, i).join("/"));
   }
+
+  // Reveal the open file: expand every folder between the root and it.
+  useEffect(() => {
+    if (!activePath) return;
+    const root = normPath(ws.root), target = normPath(activePath);
+    if (!target.startsWith(root)) return;
+    setExpanded((s) => {
+      const n = new Set(s);
+      let d = normPath(dirName(activePath));
+      while (d.length > root.length && d.startsWith(root)) {
+        n.add(d);
+        d = normPath(dirName(d));
+      }
+      return n.size === s.size ? s : n;
+    });
+  }, [activePath, ws.root]);
 
   useEffect(() => {
     const close = () => setMenu(null);
@@ -101,6 +121,7 @@ export function FileTree({ activePath }: { activePath?: string | null }) {
         commitDraft={commitDraft}
         renaming={renaming}
         commitRename={commitRename}
+        onCreate={createIn}
         onMenu={(e, entry) => {
           e.preventDefault();
           e.stopPropagation();
@@ -153,6 +174,7 @@ interface DirProps {
   renaming: string | null;
   commitRename: (from: string, name: string) => void;
   onMenu: (e: React.MouseEvent, entry: DirEntry) => void;
+  onCreate: (parent: string, dir: boolean) => void;
 }
 
 function Dir(props: DirProps) {
@@ -167,13 +189,14 @@ function Dir(props: DirProps) {
     api.readDir(path).then(setEntries).catch((e) => { setEntries([]); ws.toast(`No se pudo leer ${path}: ${e}`, "error"); });
   }, [path, touched ? ws.fsVersion : 0]);
 
-  const pad = (d: number) => ({ paddingLeft: 10 + d * 12 });
+  // --d drives both the indent and the vertical guide lines (see .tree-row in styles.css).
+  const pad = (d: number) => ({ "--d": d } as React.CSSProperties);
 
   return (
     <>
       {props.draft && normPath(props.draft.parent) === key && (
         <div className="tree-row" style={pad(depth)}>
-          <span className="tree-icon">{props.draft.dir ? "▸" : "·"}</span>
+          <span className="tree-icon">{props.draft.dir ? <FolderIcon name="" /> : fileIcon("nuevo")}</span>
           <input
             className="tree-input"
             autoFocus
@@ -203,7 +226,7 @@ function Dir(props: DirProps) {
               onDragStart={(ev) => ev.dataTransfer.setData("text/plain", `@${relativeTo(ws.root, e.path)} `)}
               title={relativeTo(ws.root, e.path)}
             >
-              <span className="tree-icon">{e.isDir ? (open ? "▾" : "▸") : fileIcon(e.name)}</span>
+              <span className={`tree-icon ${e.isDir ? "dir" : ""} ${open ? "open" : ""}`}>{e.isDir ? <FolderIcon name={e.name} /> : fileIcon(e.name)}</span>
               {props.renaming === k ? (
                 <input
                   className="tree-input"
@@ -219,6 +242,14 @@ function Dir(props: DirProps) {
                 />
               ) : (
                 <span className="tree-name">{e.name}</span>
+              )}
+              {e.isDir && props.renaming !== k && (
+                <span className="tree-actions" onClick={(ev) => ev.stopPropagation()}>
+                  <button title="Nuevo archivo aquí" onClick={() => props.onCreate(e.path, false)}>＋</button>
+                  <button title="Nueva carpeta aquí" onClick={() => props.onCreate(e.path, true)}>
+                    <FolderIcon name="" />
+                  </button>
+                </span>
               )}
               {git && <span className="git-badge">{git}</span>}
             </div>
