@@ -75,6 +75,9 @@ export const api = {
     model?: string | null;
     permissionMode?: string | null;
     effort?: string | null;
+    /** Rewind: start `sessionId` as a copy of `forkFrom` cut right after the entry `resumeAt`. */
+    forkFrom?: string | null;
+    resumeAt?: string | null;
   }) => invoke<void>("claude_start", args),
   claudeSend: (tabId: string, msg: unknown) => invoke<void>("claude_send", { tabId, msg }),
   claudeStop: (tabId: string) => invoke<void>("claude_stop", { tabId }),

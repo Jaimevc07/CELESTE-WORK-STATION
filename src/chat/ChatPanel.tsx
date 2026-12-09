@@ -4,7 +4,7 @@ import { publishChatStats } from "../workspace/UsageFooter";
 import { AsciiSphere } from "../ui/AsciiSphere";
 import { listen } from "@tauri-apps/api/event";
 import { api, uid, type TabMeta } from "../lib/api";
-import { chatReducer, initialChat, type Entry, type ModelInfo, type SlashCommand } from "../lib/chat";
+import { chatReducer, initialChat, PAUSED_TEXT, type Entry, type ModelInfo, type SlashCommand } from "../lib/chat";
 import { Markdown } from "./Markdown";
 import { ToolCard } from "./ToolCard";
 import { PermissionCard, type PermissionDecision } from "./PermissionCard";
@@ -127,7 +127,7 @@ export function ChatPanel({ tab, cwd, active, onMeta, onActivity, onFirstMessage
   }, [tab.id, send, onMeta]);
 
   /** Start (or restart) the Claude process. `effort` overrides the tab's; `keepTranscript` skips reloading history. */
-  const start = useCallback(async (opts?: { effort?: string; keepTranscript?: boolean }) => {
+  const start = useCallback(async (opts?: { effort?: string; keepTranscript?: boolean; fork?: { from: string; at: string } }) => {
     dispatch({ type: "status", status: "starting" });
     let sid = sessionRef.current;
     let resume = false;
@@ -158,6 +158,8 @@ export function ChatPanel({ tab, cwd, active, onMeta, onActivity, onFirstMessage
         model: tab.model,
         permissionMode: tab.permissionMode ?? "default",
         effort: opts?.effort ?? tab.effort,
+        forkFrom: opts?.fork?.from,
+        resumeAt: opts?.fork?.at,
       });
     } catch (e) {
       dispatch({ type: "status", status: "error", error: String(e) });
@@ -223,6 +225,12 @@ export function ChatPanel({ tab, cwd, active, onMeta, onActivity, onFirstMessage
       start();
       return;
     }
+    deliver(text, attachments);
+  };
+
+  /** Sends a user message to the running process. */
+  const deliver = (text: string, attachments: Attachment[]) => {
+    const images = attachments.map((a) => a.src);
     // Each image goes right after a label with its name, so "imagen1.png" in the text maps to it.
     const content = attachments.length
       ? [
@@ -268,7 +276,61 @@ export function ChatPanel({ tab, cwd, active, onMeta, onActivity, onFirstMessage
   }, [state.busy, applyEffort]);
 
   const onInterrupt = () => {
+    dispatch({ type: "interrupt" });
     request({ subtype: "interrupt" });
+  };
+
+  // ── Edit a sent message and continue the conversation from there ──
+  const [editing, setEditing] = useState<string | null>(null);
+  const rewinding = useRef(false);
+
+  /** Messages that can be edited: those of the current session (after the last /clear). */
+  const editable = useMemo(() => {
+    const ids = new Set<string>();
+    for (let i = state.entries.length - 1; i >= 0; i--) {
+      const e = state.entries[i];
+      if (e.kind === "divider") break;
+      if (e.kind === "user" && !e.parent) ids.add(e.id);
+    }
+    return ids;
+  }, [state.entries]);
+
+  const resendEdited = async (entry: Extract<Entry, { kind: "user" }>, text: string, attachments: Attachment[]) => {
+    if (rewinding.current) return;
+    const sid = sessionRef.current;
+    if (!sid) return;
+    rewinding.current = true;
+    try {
+      // Locate the message in the saved transcript: the entry right before it is where the new branch starts.
+      const mine = state.entries.filter((e) => e.kind === "user" && !e.parent && editable.has(e.id));
+      const k = mine.findIndex((e) => e.id === entry.id);
+      const lines = await api.claudeHistory(sid);
+      const saved = chatReducer(initialChat, { type: "history", lines }).entries.filter(
+        (e): e is Extract<Entry, { kind: "user" }> => e.kind === "user" && !e.parent,
+      );
+      const same = (a: string, b: string) => a === b || a.endsWith(b) || b.endsWith(a);
+      let target: Entry | undefined = lines.some((l) => l.uuid === entry.id) ? entry : saved[k];
+      if (!target || (target !== entry && !same((target as any).text, entry.text)))
+        target = [...saved].reverse().find((e) => same(e.text, entry.text));
+      const line = target && lines.find((l) => l.uuid === target!.id);
+      if (lines.length && !line) {
+        dispatch({ type: "notice", tone: "error", text: "No se encontró ese mensaje en el historial guardado; no se puede retomar desde ahí." });
+        return;
+      }
+      const at: string | null = line?.parentUuid ?? null;
+      setEditing(null);
+      await api.claudeStop(tab.id);
+      dispatch({ type: "truncate", id: entry.id });
+      const next = uid();
+      sessionRef.current = next;
+      onMeta({ sessionId: next });
+      stick.current = true;
+      await start({ keepTranscript: true, fork: at ? { from: sid, at } : undefined });
+      sentAny.current = true;
+      deliver(text, attachments);
+    } finally {
+      rewinding.current = false;
+    }
   };
 
   const decide = (requestId: string, d: PermissionDecision, newMode?: string) => {
@@ -310,13 +372,31 @@ export function ChatPanel({ tab, cwd, active, onMeta, onActivity, onFirstMessage
 
   const renderEntry = (e: Entry): React.ReactNode => {
     switch (e.kind) {
-      case "user":
+      case "user": {
+        if (editing === e.id)
+          return (
+            <UserEdit
+              key={e.id}
+              entry={e}
+              onCancel={() => setEditing(null)}
+              onSubmit={(text, atts) => resendEdited(e, text, atts)}
+            />
+          );
+        const canEdit = !e.parent && editable.has(e.id) && !state.busy && state.status === "ready";
         return (
-          <div key={e.id} className="msg user">
-            {e.images?.map((src, i) => <img key={i} src={src} className="msg-img" onClick={() => setPreview(src)} title="Ver imagen" />)}
-            {e.text && <UserText text={e.text} />}
+          <div key={e.id} className="msg-user-wrap">
+            <div className="msg user">
+              {e.images?.map((src, i) => <img key={i} src={src} className="msg-img" onClick={() => setPreview(src)} title="Ver imagen" />)}
+              {e.text && <UserText text={e.text} />}
+            </div>
+            {canEdit && (
+              <button className="msg-edit" title="Editar y retomar desde aquí" onClick={() => setEditing(e.id)}>
+                ✎ Editar
+              </button>
+            )}
           </div>
         );
+      }
       case "text":
         return (
           <div key={e.id} className={`msg assistant ${e.streaming ? "streaming" : ""}`}>
@@ -340,6 +420,16 @@ export function ChatPanel({ tab, cwd, active, onMeta, onActivity, onFirstMessage
         );
       }
       case "notice":
+        if (e.tone === "paused")
+          return (
+            <div key={e.id} className="notice paused">
+              <span className="paused-icon">❚❚</span>
+              <span>
+                <b>{PAUSED_TEXT}</b>
+                <span className="muted"> · escribe para continuar o edita tu pregunta</span>
+              </span>
+            </div>
+          );
         return <div key={e.id} className={`notice ${e.tone}`}>{e.text}</div>;
       case "divider":
         return <div key={e.id} className="clear-divider"><span>{e.text}</span></div>;
@@ -417,6 +507,60 @@ export function ChatPanel({ tab, cwd, active, onMeta, onActivity, onFirstMessage
           inject={inject}
           chips={[{ icon: "▣", label: baseName(cwd), title: cwd }, ...(ws?.git?.isRepo && ws.git.branch ? [{ icon: "⑂", label: ws.git.branch, title: "Rama actual" }] : [])]}
         />
+      </div>
+    </div>
+  );
+}
+
+/** Inline editor for a sent message: keeps its images and file references. */
+function UserEdit({
+  entry,
+  onCancel,
+  onSubmit,
+}: {
+  entry: Extract<Entry, { kind: "user" }>;
+  onCancel: () => void;
+  onSubmit: (text: string, attachments: Attachment[]) => void;
+}) {
+  const { body } = splitFileContext(entry.text);
+  const prefix = entry.text.slice(0, entry.text.length - body.length);
+  const [value, setValue] = useState(body);
+  const ta = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = ta.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 320)}px`;
+  }, [value]);
+  useEffect(() => {
+    const el = ta.current;
+    el?.focus();
+    el?.setSelectionRange(el.value.length, el.value.length);
+  }, []);
+  const images = entry.images ?? [];
+  const submit = () => {
+    if (!value.trim() && !images.length) return;
+    onSubmit(prefix + value.trim(), images.map((src, i) => ({ src, name: `imagen${i + 1}.png` })));
+  };
+  return (
+    <div className="msg user editing">
+      {images.map((src, i) => <img key={i} src={src} className="msg-img" />)}
+      <textarea
+        ref={ta}
+        value={value}
+        onChange={(ev) => setValue(ev.target.value)}
+        onKeyDown={(ev) => {
+          if (ev.key === "Escape") onCancel();
+          else if (ev.key === "Enter" && !ev.shiftKey) {
+            ev.preventDefault();
+            submit();
+          }
+        }}
+      />
+      <div className="msg-edit-bar">
+        <span className="muted small">La conversación se retoma desde aquí; las respuestas posteriores se descartan (los cambios en archivos no se revierten).</span>
+        <button className="ghost tiny" onClick={onCancel}>Cancelar</button>
+        <button className="primary tiny" onClick={submit} disabled={!value.trim() && !images.length}>Enviar</button>
       </div>
     </div>
   );

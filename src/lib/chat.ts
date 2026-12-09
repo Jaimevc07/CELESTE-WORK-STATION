@@ -12,8 +12,13 @@ export type Entry =
   | { kind: "text"; id: string; text: string; streaming?: boolean; msgId?: string; parent?: string | null }
   | { kind: "thinking"; id: string; text: string; streaming?: boolean; msgId?: string; parent?: string | null }
   | { kind: "tool"; id: string; name: string; input: any; result?: ToolResult; parent?: string | null }
-  | { kind: "notice"; id: string; text: string; tone: "info" | "error" | "success"; parent?: string | null }
+  | { kind: "notice"; id: string; text: string; tone: NoticeTone; parent?: string | null }
   | { kind: "divider"; id: string; text: string; parent?: string | null };
+
+export type NoticeTone = "info" | "error" | "success" | "paused";
+
+/** Shown when the user stops Claude mid-answer. */
+export const PAUSED_TEXT = "Pregunta pausada";
 
 export interface PermissionRequest {
   requestId: string;
@@ -60,6 +65,8 @@ export interface ChatState {
   sessionCost: number;
   lastResult?: ResultInfo;
   thinking: boolean;
+  /** The user asked to stop the current answer. */
+  interrupting?: boolean;
   /** Current streaming message id per parent (null = main thread). */
   streamMsg: Record<string, string>;
 }
@@ -83,7 +90,10 @@ export type ChatAction =
   | { type: "userSend"; text: string; images?: string[] }
   | { type: "status"; status: ChatState["status"]; error?: string }
   | { type: "resolvePermission"; requestId: string }
-  | { type: "notice"; text: string; tone: "info" | "error" | "success" }
+  | { type: "notice"; text: string; tone: NoticeTone }
+  | { type: "interrupt" }
+  /** Drop the entry `id` and everything after it (rewind to edit a message). */
+  | { type: "truncate"; id: string }
   | { type: "setMode"; mode: string }
   | { type: "setModel"; model: string }
   | { type: "clear" };
@@ -96,6 +106,19 @@ function finalizeStreaming(entries: Entry[]): Entry[] {
 }
 
 const INTERRUPT_RE = /^\[Request interrupted by user/;
+const DIAG_RE = /^\[ede_diagnostic\]/;
+
+const pausedNotice = (): Entry => ({ kind: "notice", id: nid("n"), text: PAUSED_TEXT, tone: "paused" });
+
+/** Adds the "paused" notice unless the current turn already shows one. */
+function addPaused(entries: Entry[]): Entry[] {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i];
+    if (e.kind === "notice" && e.tone === "paused" && !e.parent) return entries;
+    if (e.kind === "user" && !e.parent) break;
+  }
+  return [...entries, pausedNotice()];
+}
 
 /** Strips the XML-ish wrappers Claude Code stores around slash commands. */
 function cleanUserText(text: string): { text: string; notice?: string } | null {
@@ -148,7 +171,7 @@ function applyUser(entries: Entry[], msg: any, fromHistory: boolean): Entry[] {
   const content = m.content;
   if (typeof content === "string") {
     if (!fromHistory || msg.isMeta) return out;
-    if (INTERRUPT_RE.test(content)) return [...out, { kind: "notice", id: nid("n"), text: "Interrumpido por el usuario", tone: "info" }];
+    if (INTERRUPT_RE.test(content)) return [...out, pausedNotice()];
     const c = cleanUserText(content);
     if (!c) return out;
     if (c.notice) out = [...out, { kind: "notice", id: nid("n"), text: c.notice, tone: "info" }];
@@ -169,11 +192,12 @@ function applyUser(entries: Entry[], msg: any, fromHistory: boolean): Entry[] {
         };
       }
     } else if (b.type === "text" && !fromHistory && INTERRUPT_RE.test(b.text)) {
-      out = [...out, { kind: "notice", id: nid("n"), text: "Interrumpido por el usuario", tone: "info" }];
+      out = [...out, pausedNotice()];
     } else if (b.type === "text" && fromHistory && !msg.isMeta) {
       if (INTERRUPT_RE.test(b.text)) {
-        out = [...out, { kind: "notice", id: nid("n"), text: "Interrumpido por el usuario", tone: "info" }];
-      } else {
+        out = [...out, pausedNotice()];
+      } else if (!/^\[Imagen adjunta: [^\]]*\]$/.test(b.text.trim())) {
+        // (the per-image labels Celeste adds are skipped: the images themselves are shown)
         const c = cleanUserText(b.text);
         if (c?.text) texts.push(c.text);
       }
@@ -244,9 +268,16 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       };
     case "notice":
       return { ...state, entries: [...state.entries, { kind: "notice", id: nid("n"), text: action.text, tone: action.tone }] };
+    case "interrupt":
+      return state.busy ? { ...state, interrupting: true } : state;
+    case "truncate": {
+      const idx = state.entries.findIndex((e) => e.id === action.id);
+      return idx < 0 ? state : { ...state, entries: state.entries.slice(0, idx), permissions: [], busy: false, thinking: false, interrupting: false };
+    }
     case "userSend":
       return {
         ...state,
+        interrupting: false,
         busy: true,
         thinking: true,
         entries: [...state.entries, { kind: "user", id: nid("u"), text: action.text, images: action.images }],
@@ -301,18 +332,23 @@ function applyEvent(state: ChatState, msg: any): ChatState {
         ? (lastIter.input_tokens ?? 0) + (lastIter.cache_read_input_tokens ?? 0) + (lastIter.cache_creation_input_tokens ?? 0)
         : undefined;
       let entries = finalizeStreaming(state.entries);
-      const interrupted = msg.subtype === "error_during_execution" && !(Array.isArray(msg.errors) && msg.errors.length);
-      if (!interrupted && (msg.is_error || (msg.subtype && msg.subtype !== "success"))) {
+      // Claude Code may attach an internal "[ede_diagnostic] ..." line to an aborted turn: never show it raw.
+      const errors: string[] = Array.isArray(msg.errors) ? msg.errors.filter((x: unknown) => typeof x === "string" && !DIAG_RE.test(x)) : [];
+      const failed = msg.is_error || (msg.subtype && msg.subtype !== "success");
+      const interrupted = state.interrupting || (msg.subtype === "error_during_execution" && !errors.length);
+      if (failed && interrupted) entries = addPaused(entries);
+      else if (failed) {
         const text =
           msg.subtype === "error_max_turns"
             ? "Se alcanzó el máximo de turnos"
-            : (Array.isArray(msg.errors) && msg.errors.join("\n")) || msg.result || "Ocurrió un error";
+            : errors.join("\n") || (typeof msg.result === "string" && !DIAG_RE.test(msg.result) && msg.result) || "Ocurrió un error";
         entries = [...entries, { kind: "notice", id: nid("n"), text, tone: "error" }];
-      }
+      } else if (state.interrupting) entries = addPaused(entries);
       return {
         ...state,
         busy: false,
         thinking: false,
+        interrupting: false,
         entries,
         sessionCost: typeof msg.total_cost_usd === "number" ? msg.total_cost_usd : state.sessionCost,
         lastResult: {

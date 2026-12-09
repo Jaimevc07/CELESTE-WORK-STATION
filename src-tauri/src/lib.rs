@@ -284,6 +284,8 @@ fn claude_start(
     model: Option<String>,
     permission_mode: Option<String>,
     effort: Option<String>,
+    fork_from: Option<String>,
+    resume_at: Option<String>,
 ) -> Result<(), String> {
     sessions.inner().start(
         app,
@@ -295,6 +297,7 @@ fn claude_start(
         model,
         permission_mode,
         effort,
+        fork_from.zip(resume_at),
     )
 }
 

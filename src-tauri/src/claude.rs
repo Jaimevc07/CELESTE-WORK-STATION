@@ -89,6 +89,7 @@ impl Sessions {
         model: Option<String>,
         permission_mode: Option<String>,
         effort: Option<String>,
+        fork: Option<(String, String)>,
     ) -> Result<(), String> {
         self.stop(&tab_id);
 
@@ -104,7 +105,10 @@ impl Sessions {
             "stdio",
             "--allow-dangerously-skip-permissions",
         ]);
-        if resume {
+        if let Some((from, at)) = &fork {
+            // Rewind: copy `from` up to the entry `at` into the new session `session_id`.
+            cmd.args(["--resume", from, "--resume-session-at", at, "--fork-session", "--session-id", &session_id]);
+        } else if resume {
             cmd.args(["--resume", &session_id]);
         } else {
             cmd.args(["--session-id", &session_id]);
