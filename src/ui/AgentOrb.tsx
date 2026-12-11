@@ -8,7 +8,7 @@ const reduced = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").ma
  * The notes assistant's face: a thin ring of white grain orbiting on a black disc (lit from above)
  * with two eyes in the hollow that follow the pointer and blink.
  */
-export function AgentOrb({ size, mood = "idle" }: { size: number; mood?: OrbMood }) {
+export function AgentOrb({ size, mood = "idle", eyes: showEyes = true }: { size: number; mood?: OrbMood; eyes?: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const eyes = useRef<HTMLDivElement>(null);
   const moodRef = useRef(mood);
@@ -26,11 +26,11 @@ export function AgentOrb({ size, mood = "idle" }: { size: number; mood?: OrbMood
     const half = n / 2;
     const gauss = () => (Math.random() + Math.random() + Math.random() - 1.5) / 1.5;
     // Grains on a thin ring around the eyes. Each keeps its angle, radius and seed.
-    const count = Math.round(n * n * 0.2);
+    const count = Math.round(n * n * (size < 40 ? 0.45 : 0.26)); // small orbs need more grain to read
     const th = new Float32Array(count), rad = new Float32Array(count), sd = new Float32Array(count);
     for (let i = 0; i < count; i++) {
       th[i] = Math.random() * Math.PI * 2;
-      rad[i] = 0.66 + gauss() * 0.11;
+      rad[i] = 0.82 + gauss() * 0.09;
       sd[i] = Math.random();
     }
     const light = -Math.PI / 2 - 0.35; // brightest a little left of top
@@ -39,14 +39,14 @@ export function AgentOrb({ size, mood = "idle" }: { size: number; mood?: OrbMood
       if (t - last >= 1000 / 30) {
         const dt = last ? Math.min(0.1, (t - last) / 1000) : 0;
         last = t;
-        orbit += dt * (moodRef.current === "busy" ? 0.9 : 0.25);
+        orbit += dt * (moodRef.current === "busy" ? 0.3 : 0.07);
         const d = img.data;
         d.fill(0);
         for (let i = 0; i < count; i++) {
           const a = th[i] + orbit;
           const px = Math.cos(a) * rad[i], py = Math.sin(a) * rad[i];
-          // Light is fixed on screen, so grains brighten as they pass the top.
-          const lit = 0.18 + 0.82 * ((1 + Math.cos(a - light)) / 2) ** 1.6;
+          // Light is fixed on screen: the top is only slightly denser than the bottom.
+          const lit = 0.8 + 0.2 * ((1 + Math.cos(a - light)) / 2);
           if (sd[i] > lit) continue;
           const X = (half + px * half) | 0, Y = (half + py * half) | 0;
           if (X < 0 || Y < 0 || X >= n || Y >= n) continue;
@@ -104,9 +104,11 @@ export function AgentOrb({ size, mood = "idle" }: { size: number; mood?: OrbMood
   return (
     <span className={`orb orb-${mood}`} style={{ width: size, height: size, "--orb": `${size}px` } as React.CSSProperties} aria-hidden>
       <canvas ref={canvas} style={{ width: size, height: size }} />
-      <span className="orb-eyes" ref={eyes}>
-        <i /><i />
-      </span>
+      {showEyes && (
+        <span className="orb-eyes" ref={eyes}>
+          <i /><i />
+        </span>
+      )}
     </span>
   );
 }

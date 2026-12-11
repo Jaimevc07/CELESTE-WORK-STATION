@@ -225,10 +225,10 @@ export function NotesAssistant({ currentPath, onOpenNote }: { currentPath: strin
       {open && (
         <div className="na-pop" role="dialog" aria-label="Asistente de notas" onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setOpen(false); } }}>
           <div className="na-head">
-            <AgentOrb size={26} mood={mood} />
+            <AgentOrb size={26} mood={mood} eyes={false} />
             <div className="na-id">
               <span className="na-title">Asistente</span>
-              <span className={`na-status ${status ? "on" : ""}`}>{status ?? "Trabaja sobre tus notas"}</span>
+              <span className={`na-status ${status ? "on" : ""}`}>{status ?? "Listo"}</span>
             </div>
             <span className="spacer" />
             <div className="na-seg" role="radiogroup" aria-label="Modelo">
@@ -244,7 +244,7 @@ export function NotesAssistant({ currentPath, onOpenNote }: { currentPath: strin
           <div className="na-msgs" ref={msgs}>
             {!visible.length && (
               <div className="na-empty">
-                <AgentOrb size={92} mood={mood} />
+                <AgentOrb size={64} mood={mood} />
                 <p className="na-hello">¿Qué hago en tus notas?</p>
                 <p className="na-sub">Agrego, ordeno y reescribo. Solo toco las notas, nunca el código.</p>
                 <div className="na-sugs">
