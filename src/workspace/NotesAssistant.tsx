@@ -244,7 +244,6 @@ export function NotesAssistant({ currentPath, onOpenNote }: { currentPath: strin
           <div className="na-msgs" ref={msgs}>
             {!visible.length && (
               <div className="na-empty">
-                <AgentOrb size={64} mood={mood} />
                 <p className="na-hello">¿Qué hago en tus notas?</p>
                 <p className="na-sub">Agrego, ordeno y reescribo. Solo toco las notas, nunca el código.</p>
                 <div className="na-sugs">
