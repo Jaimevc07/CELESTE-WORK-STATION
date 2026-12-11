@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { buildPrompt, decideTool, isInsideNotes } from "./notesAssistant";
+import { buildPrompt, decideTool, isInsideNotes, stripContext } from "./notesAssistant";
 
 const R = "C:\\Proj";
 
@@ -25,3 +25,9 @@ test("prompt incluye nota actual y lista", () => {
   expect(p.endsWith("agrega X")).toBe(true);
 });
 test("prompt sin nota actual", () => expect(buildPrompt("hola", null, [])).not.toContain("Nota actual"));
+
+test("stripContext devuelve solo el texto del usuario", () => {
+  const p = buildPrompt("línea 1\n\nlínea 2", ".celeste/notas/a.md", [{ rel: ".celeste/notas/a.md", path: "", title: "a", folder: "" }]);
+  expect(stripContext(p)).toBe("línea 1\n\nlínea 2");
+  expect(stripContext("sin contexto")).toBe("sin contexto");
+});

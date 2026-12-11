@@ -199,3 +199,12 @@ export const IconRightbar = (p: { size?: number; open?: boolean }) => (
     {p.open && <path d="M15 4.5h3a2.5 2.5 0 0 1 2.5 2.5v10a2.5 2.5 0 0 1-2.5 2.5h-3z" fill="currentColor" fillOpacity=".25" />}
   </svg>
 );
+
+/** Friendly face for the notes assistant. */
+export const IconSmile = (p: { size?: number }) => (
+  <svg {...base} width={p.size ?? 16} height={p.size ?? 16}>
+    <circle cx="12" cy="12" r="8.5" />
+    <path d="M8.5 14.2c.9 1.3 2.1 2 3.5 2s2.6-.7 3.5-2" />
+    <path d="M9.2 9.6v.6M14.8 9.6v.6" strokeWidth="2.4" />
+  </svg>
+);

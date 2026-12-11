@@ -59,3 +59,10 @@ export function buildPrompt(text: string, currentRel: string | null, notes: Note
   for (const n of notes) lines.push(`- ${n.folder ? n.folder + " / " : ""}${n.title} (${n.rel})`);
   return `${lines.join("\n")}\n\n${text}`;
 }
+
+/** Inverse of `buildPrompt` for display: drops the leading [Contexto] block. */
+export function stripContext(prompt: string): string {
+  if (!prompt.startsWith("[Contexto]")) return prompt;
+  const i = prompt.indexOf("\n\n");
+  return i < 0 ? prompt : prompt.slice(i + 2);
+}

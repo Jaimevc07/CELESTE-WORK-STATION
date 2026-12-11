@@ -11,6 +11,7 @@ import { ASSETS_DIR, NOTES_DIR, cleanName, notesRoot } from "../lib/notes";
 import { previewPort } from "./BrowserView";
 import { useWorkspace } from "./ctx";
 import { Lightbox } from "../ui/Lightbox";
+import { NotesAssistant } from "./NotesAssistant";
 import { IconFolder, IconFolderOpen, IconFolderPlus, IconImage, IconNote, IconNotePlus, IconSend, IconTrash } from "../ui/icons";
 
 interface Node { name: string; path: string; isDir: boolean; children?: Node[] }
@@ -290,6 +291,7 @@ export function NotesPanel({ onClose, onSendToChat }: { onClose: () => void; onS
           <div className="nt-foot muted small" title={NOTES_DIR}>Guardadas en {NOTES_DIR}/</div>
         </>
       )}
+      <NotesAssistant currentPath={openNote} />
       {drag && (
         <div className={`nt-ghost ${canDrop(drag.target) ? "ok" : ""}`} style={{ left: drag.x + 14, top: drag.y + 10 }}>
           <span className={`nt-ico ${drag.node.isDir ? "folder" : "note"}`}>{drag.node.isDir ? <IconFolder size={14} /> : <IconNote size={14} />}</span>
