@@ -60,6 +60,8 @@ export const api = {
     invoke<void>("save_tabs", { projectId, tabs, activeTab, openFiles: openFiles ?? null }),
   openProjectWindow: (projectId: string) => invoke<void>("open_project_window", { projectId }),
   openHomeWindow: () => invoke<void>("open_home_window"),
+  /** Serves the project folder on 127.0.0.1 for the built-in browser; returns its port. */
+  previewServe: (root: string) => invoke<number>("preview_serve", { root }),
   setupStatus: () => invoke<SetupStatus>("setup_status"),
   setupRun: (task: "install" | "login" | "logout") => invoke<void>("setup_run", { task }),
   setupInput: (text: string) => invoke<void>("setup_input", { text }),
@@ -89,6 +91,7 @@ export const api = {
   openTerminalWith: (cwd: string, command: string) => invoke<void>("open_terminal_with", { cwd, command }),
   claudeUsage: () => invoke<string>("claude_usage"),
   listFiles: (root: string) => invoke<string[]>("fs_list_files", { root }),
+  pathExists: (path: string) => invoke<boolean>("path_exists", { path }),
 
   watchProject: (root: string) => invoke<void>("watch_project", { root }),
   readDir: (path: string) => invoke<DirEntry[]>("fs_read_dir", { path }),
@@ -158,4 +161,14 @@ export function hueOf(s: string) {
 export function initials(name: string) {
   const parts = name.replace(/[-_.]+/g, " ").trim().split(/\s+/);
   return ((parts[0]?.[0] ?? "") + (parts[1]?.[0] ?? parts[0]?.[1] ?? "")).toUpperCase();
+}
+
+/** Local dev-server links open in the project's built-in browser; anything else (or with no project window) in the system browser. */
+export function openLink(url: string, external: (u: string) => unknown) {
+  const local = /^https?:\/\/(localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[::1\])(:\d+)?(\/|$)/i.test(url);
+  if (local) {
+    const ev = new CustomEvent("celeste-open-browser", { detail: { url }, cancelable: true });
+    if (!window.dispatchEvent(ev)) return;
+  }
+  external(url);
 }

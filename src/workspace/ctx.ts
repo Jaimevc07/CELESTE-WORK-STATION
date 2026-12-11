@@ -5,6 +5,8 @@ export interface WorkspaceApi {
   root: string;
   openFile: (path: string, line?: number, col?: number) => void;
   openDiff: (path: string) => void;
+  /** Opens the built-in browser on a URL, a project file (local preview) or a blank tab. */
+  openBrowser?: (target?: { url?: string; file?: string }) => void;
   git: GitStatus | null;
   refreshGit: () => void;
   /** Bumps whenever the watcher reports changes, so panels can refresh. */

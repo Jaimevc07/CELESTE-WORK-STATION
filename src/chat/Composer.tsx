@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { EFFORTS, effortName, modelName } from "../lib/models";
 import { fileIcon } from "../workspace/icons";
 import { Lightbox } from "../ui/Lightbox";
-import { IconAsk, IconAutoEdit, IconBypass, IconPlan } from "../ui/icons";
+import { IconAsk, IconAutoEdit, IconBypass, IconNote, IconPlan } from "../ui/icons";
 
 function ModeIcon({ mode }: { mode: string }) {
   if (mode === "acceptEdits") return <IconAutoEdit />;
@@ -11,6 +11,7 @@ function ModeIcon({ mode }: { mode: string }) {
   return <IconAsk />;
 }
 import type { ModelInfo, SlashCommand } from "../lib/chat";
+import { isNoteRel, noteFolder, noteTitle, type NoteInfo } from "../lib/notes";
 
 export const MODES: { value: string; label: string; hint: string }[] = [
   { value: "default", label: "Preguntar antes de editar", hint: "Claude pide permiso para cada cambio" },
@@ -30,6 +31,8 @@ interface Props {
   mode: string;
   contextTokens?: number;
   loadFiles: () => Promise<string[]>;
+  /** Project notes, for "#" mentions. */
+  loadNotes?: () => Promise<NoteInfo[]>;
   onSend: (text: string, images: Attachment[]) => void;
   onEffortChange: (e: string) => void;
   onInterrupt: () => void;
@@ -45,7 +48,7 @@ const Check = () => (
   <svg className="cx-check" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" /></svg>
 );
 
-type Menu = { type: "slash" | "file"; query: string; start: number } | null;
+type Menu = { type: "slash" | "file" | "note"; query: string; start: number } | null;
 
 /** An attached image and the name it is referred to by in the message text. */
 export interface Attachment { src: string; name: string }
@@ -80,6 +83,7 @@ export function Composer(p: Props) {
   const [menu, setMenu] = useState<Menu>(null);
   const [sel, setSel] = useState(0);
   const [files, setFiles] = useState<string[] | null>(null);
+  const [notes, setNotes] = useState<NoteInfo[] | null>(null);
   const [openPicker, setOpenPicker] = useState<"mode" | "model" | null>(null);
   const ta = useRef<HTMLTextAreaElement>(null);
 
@@ -115,6 +119,20 @@ export function Composer(p: Props) {
         .sort((a, b) => Number(!a.name.toLowerCase().startsWith(q)) - Number(!b.name.toLowerCase().startsWith(q)))
         .slice(0, 12)
         .map((c) => ({ key: c.name, label: "/" + c.name, hint: c.description }));
+    if (menu.type === "note") {
+      if (!notes) return [{ key: "_", label: "Cargando notas…", hint: "" }];
+      if (!notes.length) return [{ key: "_", label: "Aún no hay notas", hint: "Créalas en el panel de notas (Ctrl+Shift+N)" }];
+      return notes
+        .map((n) => {
+          const t = n.title.toLowerCase(), f = n.folder.toLowerCase();
+          const score = !q ? 1 : t.startsWith(q) ? 3 : t.includes(q) ? 2 : f.includes(q) ? 1 : 0;
+          return { n, score };
+        })
+        .filter((x) => x.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 12)
+        .map(({ n }) => ({ key: n.rel, label: n.title, hint: n.folder }));
+    }
     if (!files) return [{ key: "_", label: "Cargando archivos…", hint: "" }];
     const scored = files
       .map((f) => {
@@ -127,12 +145,17 @@ export function Composer(p: Props) {
       .sort((a, b) => b.score - a.score || a.f.length - b.f.length)
       .slice(0, 12);
     return scored.map(({ f }) => ({ key: f, label: f, hint: "" }));
-  }, [menu, p.commands, files]);
+  }, [menu, p.commands, files, notes]);
 
   const detectMenu = (value: string, caret: number) => {
     const before = value.slice(0, caret);
     const slash = /^\/([^\s]*)$/.exec(before);
     if (slash) return setMenu({ type: "slash", query: slash[1], start: 0 });
+    const hash = p.loadNotes ? /(^|\s)#([^\s#]*)$/.exec(before) : null;
+    if (hash) {
+      if (menu?.type !== "note") p.loadNotes!().then(setNotes).catch(() => setNotes([]));
+      return setMenu({ type: "note", query: hash[2], start: caret - hash[2].length - 1 });
+    }
     const at = /(^|\s)@([^\s]*)$/.exec(before);
     if (at) {
       if (!files) p.loadFiles().then(setFiles);
@@ -145,6 +168,14 @@ export function Composer(p: Props) {
     const it = items[i];
     if (!it || it.key === "_" || !menu) return;
     const caret = ta.current?.selectionStart ?? text.length;
+    if (menu.type === "note") {
+      // Notes become chips (their paths have spaces); the "#query" text goes away.
+      setCtxFiles((fs) => (fs.includes(it.key) ? fs : [...fs, it.key]));
+      setText(text.slice(0, menu.start) + text.slice(caret));
+      setMenu(null);
+      requestAnimationFrame(() => { ta.current?.setSelectionRange(menu.start, menu.start); ta.current?.focus(); });
+      return;
+    }
     const insert = menu.type === "slash" ? `/${it.key} ` : `@${it.key} `;
     const next = text.slice(0, menu.start) + insert + text.slice(caret);
     setText(next);
@@ -159,8 +190,12 @@ export function Composer(p: Props) {
   const send = () => {
     const t = text.trim();
     if ((!t && !images.length) || p.disabled) return;
-    const refs = ctxFiles.map((f) => (/\s/.test(f) ? `"${f}"` : `@${f}`));
-    const prefix = refs.length ? `[${refs.length > 1 ? "Archivos en los que estoy trabajando" : "Archivo en el que estoy trabajando"}: ${refs.join(", ")}]\n\n` : "";
+    const refs = ctxFiles.filter((f) => !isNoteRel(f)).map((f) => (/\s/.test(f) ? `"${f}"` : `@${f}`));
+    const noteRefs = ctxFiles.filter(isNoteRel).map((f) => `"${f}"`);
+    const prefix =
+      (noteRefs.length ? `[${noteRefs.length > 1 ? "Notas del proyecto" : "Nota del proyecto"} (léela${noteRefs.length > 1 ? "s" : ""} antes de responder, incluidas sus imágenes): ${noteRefs.join(", ")}]\n` : "") +
+      (refs.length ? `[${refs.length > 1 ? "Archivos en los que estoy trabajando" : "Archivo en el que estoy trabajando"}: ${refs.join(", ")}]\n` : "") +
+      (noteRefs.length || refs.length ? "\n" : "");
     p.onSend(prefix + t, images);
     setText("");
     setCtxFiles([]);
@@ -253,6 +288,7 @@ export function Composer(p: Props) {
         <div className="menu">
           {items.map((it, i) => (
             <div key={it.key} className={`menu-item ${i === sel ? "sel" : ""}`} onMouseDown={(e) => { e.preventDefault(); pick(i); }} onMouseEnter={() => setSel(i)}>
+              {menu.type === "note" && it.key !== "_" && <span className="cx-note-ico"><IconNote size={14} /></span>}
               <span className="menu-label">{it.label}</span>
               {it.hint && <span className="menu-hint">{it.hint}</span>}
             </div>
@@ -262,9 +298,9 @@ export function Composer(p: Props) {
       {ctxFiles.length > 0 && (
         <div className="cx-files">
           {ctxFiles.map((f) => (
-            <span key={f} className="cx-file" title={`Trabajando en ${f}`}>
-              {fileIcon(f.split("/").pop() ?? f)}
-              <span className="cx-file-name">{f.split("/").pop()}</span>
+            <span key={f} className={`cx-file ${isNoteRel(f) ? "note" : ""}`} title={isNoteRel(f) ? `Nota: ${noteFolder(f) ? noteFolder(f) + " / " : ""}${noteTitle(f)}` : `Trabajando en ${f}`}>
+              {isNoteRel(f) ? <span className="cx-note-ico"><IconNote size={13} /></span> : fileIcon(f.split("/").pop() ?? f)}
+              <span className="cx-file-name">{isNoteRel(f) ? noteTitle(f) : f.split("/").pop()}</span>
               <button onClick={() => setCtxFiles((fs) => fs.filter((x) => x !== f))} title="Quitar">×</button>
             </span>
           ))}
@@ -291,7 +327,7 @@ export function Composer(p: Props) {
           onScroll={(e) => { if (mirror.current) mirror.current.scrollTop = e.currentTarget.scrollTop; }}
           rows={1}
           value={text}
-          placeholder={p.disabled ? "Iniciando Claude…" : p.busy ? "Claude está trabajando… escribe y se pondrá en cola" : "Pregunta lo que quieras · / comandos · @ archivos"}
+          placeholder={p.disabled ? "Iniciando Claude…" : p.busy ? "Claude está trabajando… escribe y se pondrá en cola" : `Pregunta lo que quieras · / comandos · @ archivos${p.loadNotes ? " · # notas" : ""}`}
           onChange={(e) => { setText(e.target.value); setSel(0); detectMenu(e.target.value, e.target.selectionStart); }}
           onKeyDown={onKey}
           onClick={(e) => detectMenu(text, (e.target as HTMLTextAreaElement).selectionStart)}

@@ -23,6 +23,10 @@ import { HistoryPanel } from "./HistoryPanel";
 import { trackProject } from "../lib/activity";
 import { SettingsDialog } from "./SettingsDialog";
 import { handoffKey } from "./ChatWindow";
+import { BrowserView, browserLabel, previewUrlFor } from "./BrowserView";
+import { IconGlobe, IconRightbar } from "../ui/icons";
+import { NotesPanel } from "./NotesPanel";
+import { useLast, usePresence } from "../lib/anim";
 
 const DEFAULT_LABEL = "Nuevo chat";
 
@@ -32,7 +36,10 @@ type DropZone = "tabs" | "split" | "out" | "none";
 const MAX_PANES = 3;
 const ck = (id: string) => "c:" + id;
 const fk = (key: string) => "f:" + key;
-interface FileTab { key: string; kind: "file" | "diff"; path: string }
+/** A file, a diff or a built-in browser (whose "path" is its current URL). */
+interface FileTab { key: string; kind: "file" | "diff" | "browser"; path: string }
+const tabName = (f: FileTab) => (f.kind === "browser" ? browserLabel(f.path) : baseName(f.path));
+const tabIcon = (f: FileTab) => (f.kind === "browser" ? <span className="br-ico"><IconGlobe size={13} /></span> : fileIcon(baseName(f.path)));
 
 const fileKey = (kind: string, path: string) => `${kind}:${normPath(path)}`;
 
@@ -41,7 +48,7 @@ function newChat(n: number, opts?: { label?: string; model?: string; effort?: st
     id: uid(),
     sessionId: opts?.sessionId ?? null,
     label: opts?.label || (n ? `${DEFAULT_LABEL} ${n + 1}` : DEFAULT_LABEL),
-    permissionMode: "default",
+    permissionMode: "acceptEdits",
     model: opts?.model ?? DEFAULT_MODEL,
     effort: opts?.effort ?? DEFAULT_EFFORT,
   };
@@ -62,6 +69,8 @@ export function Workspace({ projectId }: { projectId: string }) {
   const [sideOpen, setSideOpen] = useState(true);
   const [sideW, setSideW] = useState(() => Number(localStorage.getItem("celeste.sideW")) || 290);
   const [termOpen, setTermOpen] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(() => localStorage.getItem("celeste.notesOpen") === "1");
+  const [notesW, setNotesW] = useState(() => Number(localStorage.getItem("celeste.notesW")) || 340);
   const [termH, setTermH] = useState(() => Number(localStorage.getItem("celeste.termH")) || 260);
   const [newTerm, setNewTerm] = useState<{ n: number; title?: string; profile?: string }>({ n: 0 });
   const [activity, setActivity] = useState<Record<string, TabActivity>>({});
@@ -93,6 +102,15 @@ export function Workspace({ projectId }: { projectId: string }) {
   const [searchFocus, setSearchFocus] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const loaded = useRef(false);
+  // Open/close animations: panels and dialogs stay mounted while they animate out.
+  const sideP = usePresence(sideOpen);
+  const notesP = usePresence(notesOpen);
+  const termP = usePresence(termOpen);
+  const settingsP = usePresence(settingsOpen);
+  const newTabP = usePresence(newTab !== null);
+  const paletteP = usePresence(palette !== null);
+  const lastNewTab = useLast(newTab);
+  const lastPalette = useLast(palette);
   useSyncExternalStore(subDirty, () => dirtyTick);
 
   const root = project?.path ?? "";
@@ -162,6 +180,8 @@ export function Workspace({ projectId }: { projectId: string }) {
       api.saveTabs(projectId, chats, activeChat, files.filter((f) => f.kind === "file").map((f) => f.path)).catch(() => {});
   }, [chats, activeChat, files, projectId]);
   useEffect(() => localStorage.setItem(recentKey, JSON.stringify(recent)), [recent, recentKey]);
+  useEffect(() => localStorage.setItem("celeste.notesOpen", notesOpen ? "1" : "0"), [notesOpen]);
+  useEffect(() => localStorage.setItem("celeste.notesW", String(notesW)), [notesW]);
 
   // ── Chats ──
   const patchChat = useCallback((id: string, patch: Partial<TabMeta>) => {
@@ -222,6 +242,7 @@ export function Workspace({ projectId }: { projectId: string }) {
     if (n) focusKey(n);
   };
   const [splitPick, setSplitPick] = useState(false);
+  const splitP = usePresence(splitPick);
   const addPane = () => setSplitPick(true);
 
   const addChat = () => setNewTab("chat");
@@ -315,7 +336,7 @@ export function Workspace({ projectId }: { projectId: string }) {
   const closeFileTab = (key: string) => {
     const f = files.find((x) => x.key === key);
     if (!f) return;
-    const stillUsed = files.some((x) => x.key !== key && normPath(x.path) === normPath(f.path));
+    const stillUsed = f.kind === "browser" || files.some((x) => x.key !== key && x.kind !== "browser" && normPath(x.path) === normPath(f.path));
     if (!stillUsed && isDirty(f.path) && !confirm(`"${baseName(f.path)}" tiene cambios sin guardar. ¿Cerrar y descartarlos?`)) return;
     if (!stillUsed) closeFile(f.path);
     const idx = files.findIndex((x) => x.key === key);
@@ -328,12 +349,45 @@ export function Workspace({ projectId }: { projectId: string }) {
 
   const closeOtherFiles = (keep: string) => {
     const others = files.filter((f) => f.key !== keep);
-    const dirty = others.filter((f) => isDirty(f.path));
+    const dirty = others.filter((f) => f.kind !== "browser" && isDirty(f.path));
     if (dirty.length && !confirm(`${dirty.length} archivo(s) tienen cambios sin guardar. ¿Cerrarlos y descartarlos?`)) return;
     const kept = files.find((f) => f.key === keep);
-    others.forEach((f) => { if (!kept || normPath(kept.path) !== normPath(f.path)) closeFile(f.path); });
+    others.forEach((f) => { if (f.kind !== "browser" && (!kept || normPath(kept.path) !== normPath(f.path))) closeFile(f.path); });
     setFiles(kept ? [kept] : []);
     show(fk(keep));
+  };
+
+  /** Opens the built-in browser: a URL, a project file (previewed from a local server) or a blank tab. */
+  const openBrowser = useCallback(async (target?: { url?: string; file?: string }) => {
+    let url = target?.url ?? "";
+    if (target?.file) {
+      try { url = await previewUrlFor(root, target.file); } catch (e) { toast(String(e), "error"); return; }
+    }
+    const key = "browser:" + uid();
+    setFiles((fs) => [...fs, { key, kind: "browser", path: url }]);
+    live.current.show(fk(key));
+  }, [root, toast]);
+  const setBrowserUrl = useCallback((key: string, url: string) => {
+    setFiles((fs) => fs.map((f) => (f.key === key && f.path !== url ? { ...f, path: url } : f)));
+  }, []);
+  // Links to local servers (terminal, chat) open here instead of in the system browser.
+  useEffect(() => {
+    const h = (e: Event) => {
+      const url = (e as CustomEvent<{ url: string }>).detail?.url;
+      if (!url) return;
+      e.preventDefault();
+      openBrowser({ url });
+    };
+    window.addEventListener("celeste-open-browser", h);
+    return () => window.removeEventListener("celeste-open-browser", h);
+  }, [openBrowser]);
+
+  /** Attaches a note to the active chat's next message (shows the chat if hidden). */
+  const sendNoteToChat = (rel: string) => {
+    if (!activeChat) return;
+    if (!panes.includes(ck(activeChat))) live.current.show(ck(activeChat));
+    setTimeout(() => window.dispatchEvent(new CustomEvent("celeste-insert", { detail: { tabId: activeChat, file: rel } })), 60);
+    toast("Nota adjuntada al chat");
   };
 
   const insertInChat = useCallback(
@@ -450,6 +504,9 @@ export function Workspace({ projectId }: { projectId: string }) {
       { id: "chat", label: "Nuevo chat con Claude", hint: "Ctrl+T", run: addChat },
       { id: "term", label: "Nueva terminal", hint: "Ctrl+Shift+`", run: () => { setTermOpen(true); setNewTerm((t) => ({ n: t.n + 1 })); } },
       { id: "termt", label: "Mostrar/ocultar terminal", hint: "Ctrl+J", run: () => setTermOpen((o) => !o) },
+      { id: "notes", label: "Mostrar/ocultar notas", hint: "Ctrl+Shift+N", run: () => setNotesOpen((o) => !o) },
+      { id: "browser", label: "Abrir navegador interno", hint: "Ctrl+Shift+B", run: () => openBrowser() },
+      { id: "preview", label: "Previsualizar index.html del proyecto", run: () => openBrowser({ file: root + "/index.html" }) },
       { id: "split", label: "Dividir: mostrar otra pestaña al lado (hasta 3)", hint: "Ctrl+Shift+D", run: () => live.current.addPane() },
       { id: "side", label: "Mostrar/ocultar barra lateral", hint: "Ctrl+B", run: () => setSideOpen((o) => !o) },
       { id: "files", label: "Ver explorador de archivos", hint: "Ctrl+Shift+E", run: () => showPanel("files") },
@@ -463,7 +520,7 @@ export function Workspace({ projectId }: { projectId: string }) {
       { id: "push", label: "Git: Push", run: () => api.git(root, ["push"]).then((r) => { toast(r.ok ? "Push completado" : r.stderr, r.ok ? "info" : "error"); refreshGit(); }) },
       ...projects.filter((p) => p.id !== projectId).map((p) => ({ id: "p" + p.id, label: `Abrir proyecto: ${p.name}`, run: () => api.openProjectWindow(p.id) })),
     ],
-    [projects, projectId, root, chats.length],
+    [projects, projectId, root, chats.length, openBrowser],
   );
 
   // ── Shortcuts (capture phase so Monaco/xterm don't swallow them) ──
@@ -478,6 +535,8 @@ export function Workspace({ projectId }: { projectId: string }) {
       else if (k === "`" && e.shiftKey) { setTermOpen(true); setNewTerm((t) => ({ n: t.n + 1 })); }
       else if ((k === "j" && !e.shiftKey) || k === "`" || e.code === "Backquote") setTermOpen((o) => !o);
       else if (k === "b" && !e.shiftKey) setSideOpen((o) => !o);
+      else if (k === "b" && e.shiftKey) openBrowser();
+      else if (k === "n" && e.shiftKey) setNotesOpen((o) => !o);
       else if (k === "\\" || (k === "d" && e.shiftKey)) live.current.addPane();
       else if (k === "f" && e.shiftKey) showPanel("search");
       else if (k === "e" && e.shiftKey) showPanel("files");
@@ -512,8 +571,8 @@ export function Workspace({ projectId }: { projectId: string }) {
   };
 
   const wsApi: WorkspaceApi = useMemo(
-    () => ({ root, openFile, openDiff, git, refreshGit, fsVersion, changedDirs, insertInChat, askAbout, toast }),
-    [root, openFile, openDiff, git, refreshGit, fsVersion, changedDirs, insertInChat, askAbout, toast],
+    () => ({ root, openFile, openDiff, openBrowser, git, refreshGit, fsVersion, changedDirs, insertInChat, askAbout, toast }),
+    [root, openFile, openDiff, openBrowser, git, refreshGit, fsVersion, changedDirs, insertInChat, askAbout, toast],
   );
 
   if (error) return <div className="fatal">No se pudo abrir el proyecto: {error}</div>;
@@ -527,13 +586,15 @@ export function Workspace({ projectId }: { projectId: string }) {
     <WorkspaceCtx.Provider value={wsApi}>
       <div className="ws" style={{ "--side-w": sideOpen ? `${sideW}px` : "52px" } as React.CSSProperties}>
         {/* ───────── Collapsed sidebar: icon rail ───────── */}
-        {!sideOpen && (
+        {!sideP.mounted && (
           <aside className="rail">
             <button className="rail-btn" onClick={() => setSideOpen(true)} title="Expandir barra lateral (Ctrl+B)"><IconSidebar size={17} /></button>
             <div className="rail-sep" />
             <button className="rail-btn" onClick={addChat} title="Nuevo chat (Ctrl+T)"><IconChatPlus size={17} /></button>
             <button className="rail-btn" onClick={() => setPalette("")} title="Ir a archivo (Ctrl+P)"><IconGoto size={17} /></button>
             <button className={`rail-btn ${termOpen ? "on" : ""}`} onClick={() => setTermOpen((o) => !o)} title="Terminal (Ctrl+J)"><IconTerminal size={17} /></button>
+            <button className="rail-btn" onClick={() => openBrowser()} title="Navegador interno (Ctrl+Shift+B)"><IconGlobe size={17} /></button>
+            <button className={`rail-btn ${notesOpen ? "on" : ""}`} onClick={() => setNotesOpen((o) => !o)} title="Notas (Ctrl+Shift+N)"><IconRightbar size={17} open={notesOpen} /></button>
             <div className="rail-sep" />
             <button className="rail-btn" onClick={() => showPanel("files")} title="Archivos (Ctrl+Shift+E)"><IconFolder size={17} /></button>
             <button className="rail-btn" onClick={() => showPanel("search")} title="Buscar (Ctrl+Shift+F)"><IconSearch size={17} /></button>
@@ -561,8 +622,8 @@ export function Workspace({ projectId }: { projectId: string }) {
           </aside>
         )}
         {/* ───────── Sidebar ───────── */}
-        {sideOpen && (
-          <aside className="sb" style={{ width: sideW }}>
+        {sideP.mounted && (
+          <aside className={`sb ${sideP.closing ? "anim-out" : "anim-in"}`} style={{ width: sideW, "--w": `${sideW}px` } as React.CSSProperties}>
             <div className="sb-head">
               <button className="proj-switch" onClick={() => setSwitcher((s) => !s)}>
                 <span className="proj-name">{project.name}</span>
@@ -588,6 +649,7 @@ export function Workspace({ projectId }: { projectId: string }) {
               <button onClick={addChat}><span className="ni"><IconChatPlus /></span> Nuevo chat <kbd>Ctrl T</kbd></button>
               <button onClick={() => setPalette("")}><span className="ni">⌕</span> Ir a archivo <kbd>Ctrl P</kbd></button>
               <button onClick={() => setTermOpen((o) => !o)}><span className="ni">›_</span> Terminal <kbd>Ctrl J</kbd></button>
+              <button onClick={() => openBrowser()}><span className="ni"><IconGlobe size={14} /></span> Navegador <kbd>Ctrl ⇧ B</kbd></button>
             </nav>
 
             <div className="seg">
@@ -646,7 +708,7 @@ export function Workspace({ projectId }: { projectId: string }) {
             </div>
           </aside>
         )}
-        {sideOpen && (
+        {sideOpen && !sideP.closing && (
           <div
             className="vsplit"
             onMouseDown={drag(
@@ -696,14 +758,14 @@ export function Workspace({ projectId }: { projectId: string }) {
                   className={`pill-tab file ${fk(f.key) === curKey ? "on" : ""} ${multi && panes.includes(fk(f.key)) ? "in-pane" : ""} ${tabDrag?.id === f.key ? "drag" : ""}`}
                   onClick={() => { if (!justDragged.current) show(fk(f.key)); }}
                   onContextMenu={(e) => openTabMenu(e, "file", f.key)}
-                  onPointerDown={(e) => startTabDrag(e, "file", f.key, baseName(f.path))}
+                  onPointerDown={(e) => startTabDrag(e, "file", f.key, tabName(f))}
                   onMouseDown={(e) => { if (e.button === 1) { e.preventDefault(); closeFileTab(f.key); } }}
-                  title={f.path}
+                  title={f.path || "Navegador"}
                 >
-                  {fileIcon(baseName(f.path))}
+                  {tabIcon(f)}
                   {groupOf(fk(f.key)) && <span className="pill-grp" title="Parte de una vista dividida"><IconSplit size={11} /></span>}
-                  <span className="pill-label">{baseName(f.path)}{f.kind === "diff" && <span className="muted"> (cambios)</span>}</span>
-                  {isDirty(f.path) ? (
+                  <span className="pill-label">{tabName(f)}{f.kind === "diff" && <span className="muted"> (cambios)</span>}</span>
+                  {f.kind !== "browser" && isDirty(f.path) ? (
                     <button className="pill-x dirty" onClick={(e) => { e.stopPropagation(); closeFileTab(f.key); }}>●</button>
                   ) : (
                     <button className="pill-x" onClick={(e) => { e.stopPropagation(); closeFileTab(f.key); }}>×</button>
@@ -726,8 +788,8 @@ export function Workspace({ projectId }: { projectId: string }) {
                   {files.length > 0 && <div className="tabs-menu-head">Archivos</div>}
                   {files.map((f) => (
                     <button key={f.key} className={fk(f.key) === curKey ? "on" : ""} onClick={() => { show(fk(f.key)); setTabsMenu(false); }}>
-                      {fileIcon(baseName(f.path))}
-                      <span className="pill-label">{baseName(f.path)}</span>
+                      {tabIcon(f)}
+                      <span className="pill-label">{tabName(f)}</span>
                     </button>
                   ))}
                 </div>
@@ -738,34 +800,39 @@ export function Workspace({ projectId }: { projectId: string }) {
                 <IconSplit size={16} />
                 {multi && <span className="split-count">{panes.length}</span>}
               </button>
+              <button className="icon-btn" onClick={() => openBrowser()} title="Navegador interno (Ctrl+Shift+B)"><IconGlobe size={15} /></button>
               <button className={`icon-btn ${termOpen ? "on" : ""}`} onClick={() => setTermOpen((o) => !o)} title="Terminal (Ctrl+J)">›_</button>
+              <button className={`icon-btn ${notesOpen ? "on" : ""}`} onClick={() => setNotesOpen((o) => !o)} title="Notas (Ctrl+Shift+N)"><IconRightbar size={16} open={notesOpen} /></button>
             </div>
           </header>
 
           <div className="content" ref={contentRef}>
-            {files.filter((f) => panes.includes(fk(f.key))).map((f) => {
+            {files.filter((f) => f.kind === "browser" || panes.includes(fk(f.key))).map((f) => {
               const k = fk(f.key);
+              const i = panes.indexOf(k);
               return (
                 <div
                   key={k}
                   className={`pane-col editor-col ${multi && k === curKey ? "focused" : ""}`}
-                  style={{ order: panes.indexOf(k) }}
+                  style={{ order: i, display: i >= 0 ? undefined : "none" }}
                   onMouseDownCapture={() => { if (k !== curKey) { setCur(k); setActiveFile(f.key); } }}
                 >
                   {multi && (
                     <div className="col-head">
-                      {fileIcon(baseName(f.path))}
-                      <span className="col-title" title={f.path}>{baseName(f.path)}{f.kind === "diff" && " (cambios)"}</span>
+                      {tabIcon(f)}
+                      <span className="col-title" title={f.path}>{tabName(f)}{f.kind === "diff" && " (cambios)"}</span>
                       <span className="spacer" />
                       <button title="Quitar de la vista dividida (el archivo sigue abierto)" onClick={() => closePane(k)}>×</button>
                     </div>
                   )}
                   <div className="pane editor-pane">
-                    {f.kind === "file" && docKind(f.path) ? (
+                    {f.kind === "browser" ? (
+                      <BrowserView url={f.path} onNavigate={(u) => setBrowserUrl(f.key, u)} />
+                    ) : f.kind === "file" && docKind(f.path) ? (
                       <DocumentView path={f.path} root={root} onError={(m) => toast(m, "error")} />
                     ) : (
                       <EditorArea
-                        target={{ kind: f.kind, path: f.path, reveal: k === curKey ? reveal : undefined }}
+                        target={{ kind: f.kind as "file" | "diff", path: f.path, reveal: k === curKey ? reveal : undefined }}
                         root={root}
                         onError={(m) => toast(m, "error")}
                       />
@@ -813,23 +880,48 @@ export function Workspace({ projectId }: { projectId: string }) {
               )}
             />
           )}
-          <div style={{ height: termOpen ? termH : 0, display: termOpen ? "flex" : "none", flex: "0 1 auto", minHeight: termOpen ? 90 : 0 }}>
+          <div
+            className={`term-wrap ${termP.closing ? "anim-out" : termP.mounted ? "anim-in" : ""}`}
+            style={{ height: termP.mounted ? termH : 0, display: termP.mounted ? "flex" : "none", flex: "0 1 auto", minHeight: termOpen ? 90 : 0, "--h": `${termH}px` } as React.CSSProperties}
+          >
             <TerminalPanel cwd={root} visible={termOpen} onClose={() => setTermOpen(false)} newReq={newTerm} />
           </div>
           <UsageFooter activeChat={activeChat} />
         </main>
 
-        {settingsOpen && <SettingsDialog root={root} isRepo={!!git?.isRepo} onClose={() => setSettingsOpen(false)} />}
-        {newTab && (
+        {/* ───────── Notes (right sidebar) ───────── */}
+        {notesP.mounted && (
+          <>
+            {!notesP.closing && <div
+              className="vsplit"
+              onMouseDown={drag(
+                (e) => setNotesW(Math.min(720, Math.max(260, window.innerWidth - e.clientX))),
+                () => {},
+              )}
+            />}
+            <div className={`notes-wrap ${notesP.closing ? "anim-out" : "anim-in"}`} style={{ width: notesW, "--w": `${notesW}px` } as React.CSSProperties}>
+              <NotesPanel onClose={() => setNotesOpen(false)} onSendToChat={sendNoteToChat} />
+            </div>
+          </>
+        )}
+
+        {settingsP.mounted && (
+          <div className={`dlg ${settingsP.closing ? "anim-out" : ""}`}>
+            <SettingsDialog root={root} isRepo={!!git?.isRepo} onClose={() => setSettingsOpen(false)} />
+          </div>
+        )}
+        {newTabP.mounted && lastNewTab && (
+          <div className={`dlg ${newTabP.closing ? "anim-out" : ""}`}>
           <NewTabDialog
             root={root}
             recent={recent}
-            initialKind={newTab}
+            initialKind={lastNewTab}
             onChat={(o) => createChat(o)}
             onTerminal={(title, profile) => { setTermOpen(true); setNewTerm((t) => ({ n: t.n + 1, title: title || undefined, profile })); }}
             onFile={(path) => openFile(path)}
             onClose={() => setNewTab(null)}
           />
+          </div>
         )}
         {tabDrag && (
           <>
@@ -871,7 +963,8 @@ export function Workspace({ projectId }: { projectId: string }) {
             </div>
           );
         })()}
-        {splitPick && (
+        {splitP.mounted && (
+          <div className={`dlg ${splitP.closing ? "anim-out" : ""}`}>
           <SplitPicker
             count={panes.length}
             max={MAX_PANES}
@@ -884,9 +977,9 @@ export function Workspace({ projectId }: { projectId: string }) {
               })),
               ...files.filter((f) => !panes.includes(fk(f.key))).map((f) => ({
                 key: fk(f.key),
-                label: baseName(f.path) + (f.kind === "diff" ? " (cambios)" : ""),
-                hint: (groupOf(fk(f.key)) ? "sale de su otra división · " : "") + (f.path.startsWith(root) ? f.path.slice(root.length + 1) : f.path),
-                icon: fileIcon(baseName(f.path)),
+                label: tabName(f) + (f.kind === "diff" ? " (cambios)" : ""),
+                hint: (groupOf(fk(f.key)) ? "sale de su otra división · " : "") + (f.kind === "browser" ? f.path || "Navegador" : f.path.startsWith(root) ? f.path.slice(root.length + 1) : f.path),
+                icon: tabIcon(f),
               })),
             ]}
             onPick={(k) => splitRight(k)}
@@ -894,9 +987,12 @@ export function Workspace({ projectId }: { projectId: string }) {
             onUnsplit={multi ? unsplit : null}
             onClose={() => setSplitPick(false)}
           />
+          </div>
         )}
-        {palette !== null && (
-          <Palette root={root} initial={palette} commands={commands} onOpenFile={(p) => openFile(p)} onClose={() => setPalette(null)} />
+        {paletteP.mounted && lastPalette !== null && (
+          <div className={`dlg ${paletteP.closing ? "anim-out" : ""}`}>
+            <Palette root={root} initial={lastPalette} commands={commands} onOpenFile={(p) => openFile(p)} onClose={() => setPalette(null)} />
+          </div>
         )}
         <div className="toasts">
           {toasts.map((t) => <div key={t.id} className={`toast ${t.tone}`}>{t.msg}</div>)}

@@ -1,4 +1,5 @@
 import { effortName } from "../lib/models";
+import { listNotes } from "../lib/notes";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { publishChatStats } from "../workspace/UsageFooter";
 import { AsciiSphere } from "../ui/AsciiSphere";
@@ -156,7 +157,7 @@ export function ChatPanel({ tab, cwd, active, onMeta, onActivity, onFirstMessage
         sessionId: sid,
         resume,
         model: tab.model,
-        permissionMode: tab.permissionMode ?? "default",
+        permissionMode: tab.permissionMode ?? "acceptEdits",
         effort: opts?.effort ?? tab.effort,
         forkFrom: opts?.fork?.from,
         resumeAt: opts?.fork?.at,
@@ -495,9 +496,10 @@ export function ChatPanel({ tab, cwd, active, onMeta, onActivity, onFirstMessage
           models={models}
           model={tab.model ?? "default"}
           effort={tab.effort}
-          mode={state.permissionMode ?? tab.permissionMode ?? "default"}
+          mode={state.permissionMode ?? tab.permissionMode ?? "acceptEdits"}
           contextTokens={state.lastResult?.contextTokens}
           loadFiles={loadFiles}
+          loadNotes={() => listNotes(cwd)}
           onSend={onSend}
           onInterrupt={onInterrupt}
           onModeChange={onModeChange}

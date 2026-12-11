@@ -2,6 +2,7 @@ mod claude;
 mod extras;
 mod fs;
 mod git;
+mod preview;
 mod pty;
 mod setup;
 mod store;
@@ -162,16 +163,22 @@ async fn open_project_window(app: AppHandle, project_id: String) -> Result<(), S
     if let Some(w) = app.get_webview_window(&label) {
         let _ = w.unminimize();
         let _ = w.set_focus();
-        return Ok(());
+    } else {
+        // Projects open maximized (full screen, keeping the title bar and taskbar).
+        WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("index.html".into()))
+            .title(format!("{} — Celeste", project.name))
+            .inner_size(1320.0, 860.0)
+            .min_inner_size(760.0, 480.0)
+            .maximized(true)
+            .theme(Some(tauri::Theme::Dark))
+            .background_color(tauri::window::Color(14, 15, 20, 255))
+            .build()
+            .map_err(|e| e.to_string())?;
     }
-    WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("index.html".into()))
-        .title(format!("{} — Celeste", project.name))
-        .inner_size(1320.0, 860.0)
-        .min_inner_size(760.0, 480.0)
-        .theme(Some(tauri::Theme::Dark))
-        .background_color(tauri::window::Color(14, 15, 20, 255))
-        .build()
-        .map_err(|e| e.to_string())?;
+    // The launcher is done once a project is open; it can be reopened from the project's "Inicio".
+    if let Some(home) = app.get_webview_window(HOME_LABEL) {
+        let _ = home.close();
+    }
     Ok(())
 }
 
@@ -403,6 +410,12 @@ fn pty_kill(terms: State<pty::Terminals>, id: String) {
     terms.kill(&id);
 }
 
+/// Serves a project folder on 127.0.0.1 for the built-in browser; returns the port.
+#[tauri::command]
+fn preview_serve(servers: State<preview::Servers>, root: String) -> Result<u16, String> {
+    servers.serve(&root)
+}
+
 #[tauri::command]
 fn path_exists(path: String) -> bool {
     Path::new(&path).exists()
@@ -421,6 +434,7 @@ pub fn run() {
         .manage(sessions)
         .manage(fs::Watchers::default())
         .manage(pty::Terminals::default())
+        .manage(preview::Servers::default())
         .manage(Arc::new(setup::Tasks::default()))
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
@@ -462,6 +476,7 @@ pub fn run() {
             claude_usage,
             list_files,
             path_exists,
+            preview_serve,
             watch_project,
             pty_spawn,
             terminal_profiles,

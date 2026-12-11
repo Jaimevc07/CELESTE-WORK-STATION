@@ -6,7 +6,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import "@xterm/xterm/css/xterm.css";
-import { api, uid, type TerminalProfile } from "../lib/api";
+import { api, openLink, uid, type TerminalProfile } from "../lib/api";
 
 interface Term { id: string; title: string; profile?: string }
 
@@ -140,7 +140,7 @@ function XTerm({ id, cwd, profile, active, onExit }: { id: string; cwd: string; 
     const unTheme = onTheme((th) => { t.options.theme = XTERM_THEMES[th]; });
     const f = new FitAddon();
     t.loadAddon(f);
-    t.loadAddon(new WebLinksAddon((_e, url) => openUrl(url)));
+    t.loadAddon(new WebLinksAddon((_e, url) => openLink(url, openUrl)));
     t.open(host.current!);
     term.current = t;
     fit.current = f;

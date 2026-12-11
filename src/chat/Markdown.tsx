@@ -3,6 +3,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { openLink } from "../lib/api";
 
 function CodeBlock(props: any) {
   const { children, className, node, ...rest } = props;
@@ -53,7 +54,7 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
               href={href}
               onClick={(e) => {
                 e.preventDefault();
-                if (href && /^https?:/.test(href)) openUrl(href);
+                if (href && /^https?:/.test(href)) openLink(href, openUrl);
               }}
             >
               {children}

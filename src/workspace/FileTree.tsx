@@ -140,6 +140,8 @@ export function FileTree({ activePath }: { activePath?: string | null }) {
             if (e) {
               if (!e.isDir) items.unshift(["Abrir", () => ws.openFile(e.path)]);
               if (!e.isDir) items.splice(1, 0, ["Ver cambios (Git)", () => ws.openDiff(e.path)]);
+              if (ws.openBrowser && (e.isDir || /\.(html?|svg)$/i.test(e.path)))
+                items.splice(e.isDir ? 0 : 1, 0, ["Previsualizar en el navegador", () => ws.openBrowser?.({ file: e.path })]);
               items.push(
                 ["Mencionar en el chat", () => ws.insertInChat(`@${relativeTo(ws.root, e.path)}${e.isDir ? "/" : ""} `)],
                 ["Renombrar", () => setRenaming(normPath(e.path))],
