@@ -293,6 +293,7 @@ fn claude_start(
     effort: Option<String>,
     fork_from: Option<String>,
     resume_at: Option<String>,
+    append_system_prompt: Option<String>,
 ) -> Result<(), String> {
     sessions.inner().start(
         app,
@@ -305,6 +306,7 @@ fn claude_start(
         permission_mode,
         effort,
         fork_from.zip(resume_at),
+        append_system_prompt,
     )
 }
 

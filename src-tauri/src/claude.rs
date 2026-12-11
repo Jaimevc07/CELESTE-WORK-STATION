@@ -90,6 +90,7 @@ impl Sessions {
         permission_mode: Option<String>,
         effort: Option<String>,
         fork: Option<(String, String)>,
+        append_system_prompt: Option<String>,
     ) -> Result<(), String> {
         self.stop(&tab_id);
 
@@ -121,6 +122,9 @@ impl Sessions {
         }
         if let Some(e) = effort.filter(|e| !e.is_empty()) {
             cmd.args(["--effort", &e]);
+        }
+        if let Some(p) = append_system_prompt.filter(|p| !p.is_empty()) {
+            cmd.args(["--append-system-prompt", &p]);
         }
         cmd.current_dir(&cwd)
             .stdin(Stdio::piped())
