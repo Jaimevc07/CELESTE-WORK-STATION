@@ -37,21 +37,28 @@ export function AgentOrb({ size, mood = "idle" }: { size: number; mood?: OrbMood
         dens[y * n + x] = band * hollow * edge;
         ang[y * n + x] = Math.atan2(dy, dx);
       }
-    let light = -Math.PI / 2 - 0.35; // brightest a little left of top, like the reference
+    // Each grain keeps its own threshold, so frames differ only where the light moves or a
+    // few grains re-roll: a slow shimmer instead of TV static.
+    const seed = new Float32Array(n * n).map(() => Math.random());
+    const home = -Math.PI / 2 - 0.35; // brightest a little left of top, like the reference
+    let spin = 0; // extra rotation while busy, eased back to 0 when idle
     let raf = 0, last = 0;
     const draw = (t: number) => {
-      const busy = moodRef.current === "busy";
-      const fps = busy ? 24 : 10;
-      if (t - last >= 1000 / fps) {
+      if (t - last >= 1000 / 30) {
+        const dt = Math.min(0.1, (t - last) / 1000);
         last = t;
-        if (busy) light += 0.12;
+        const busy = moodRef.current === "busy";
+        if (busy) spin += dt * 0.9;
+        else spin -= Math.sin(spin) * Math.min(1, dt * 1.5); // settle back toward the resting light
+        const light = home + spin + Math.sin(t / 3200) * 0.12; // gentle sway
+        const reroll = (busy ? 0.025 : 0.008) * n * n;
+        for (let k = 0; k < reroll; k++) seed[(Math.random() * n * n) | 0] = Math.random();
         const d = img.data;
         for (let i = 0; i < n * n; i++) {
           const lit = 0.16 + 0.84 * ((1 + Math.cos(ang[i] - light)) / 2) ** 1.6;
-          const on = Math.random() < dens[i] * lit;
+          const on = seed[i] < dens[i] * lit;
           const o = i * 4;
-          const v = on ? 235 + Math.random() * 20 : 0;
-          d[o] = d[o + 1] = d[o + 2] = v;
+          d[o] = d[o + 1] = d[o + 2] = 240;
           d[o + 3] = on ? 255 : 0;
         }
         ctx.putImageData(img, 0, 0);

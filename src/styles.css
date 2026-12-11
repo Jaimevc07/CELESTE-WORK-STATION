@@ -1706,11 +1706,11 @@ body.nt-dragging, body.nt-dragging * { cursor: grabbing !important; user-select:
   transition: height .12s ease, border-radius .2s ease, transform .2s ease;
 }
 .orb-eyes.blink i { transform: scaleY(.12); }
-.orb-busy .orb-eyes { animation: orb-scan 1.6s ease-in-out infinite; }
+.orb-busy .orb-eyes { animation: orb-scan 2.8s ease-in-out infinite; }
 .orb-happy .orb-eyes i { transform: scaleY(.45) translateY(20%); border-radius: 99px 99px 30% 30%; }
 @keyframes orb-scan {
-  0%, 100% { transform: translateX(calc(var(--orb) * -.05)); }
-  50% { transform: translateX(calc(var(--orb) * .05)); }
+  0%, 100% { transform: translateX(calc(var(--orb) * -.03)); }
+  50% { transform: translateX(calc(var(--orb) * .03)); }
 }
 @media (prefers-reduced-motion: reduce) { .orb-busy .orb-eyes { animation: none; } }
 
