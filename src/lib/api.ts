@@ -82,6 +82,8 @@ export const api = {
     resumeAt?: string | null;
     /** Extra instructions appended to Claude Code's system prompt. */
     appendSystemPrompt?: string | null;
+    /** Notes assistant: only file tools, no MCP, user settings only, no bypass mode. */
+    restricted?: boolean;
   }) => invoke<void>("claude_start", args),
   claudeSend: (tabId: string, msg: unknown) => invoke<void>("claude_send", { tabId, msg }),
   claudeStop: (tabId: string) => invoke<void>("claude_stop", { tabId }),

@@ -91,21 +91,12 @@ impl Sessions {
         effort: Option<String>,
         fork: Option<(String, String)>,
         append_system_prompt: Option<String>,
+        restricted: bool,
     ) -> Result<(), String> {
         self.stop(&tab_id);
 
         let mut cmd = Command::new(claude_bin());
-        cmd.args([
-            "--output-format",
-            "stream-json",
-            "--verbose",
-            "--input-format",
-            "stream-json",
-            "--include-partial-messages",
-            "--permission-prompt-tool",
-            "stdio",
-            "--allow-dangerously-skip-permissions",
-        ]);
+        cmd.args(base_args(restricted));
         if let Some((from, at)) = &fork {
             // Rewind: copy `from` up to the entry `at` into the new session `session_id`.
             cmd.args(["--resume", from, "--resume-session-at", at, "--fork-session", "--session-id", &session_id]);
@@ -274,4 +265,49 @@ pub fn read_history(session_id: &str) -> Vec<Value> {
         }
     }
     vec![]
+}
+
+/// Fixed CLI arguments. `restricted` (notes assistant): only file tools, no MCP servers,
+/// no project/local allow rules, and no way to switch to bypass-permissions mode,
+/// so every write reaches the app's `can_use_tool` check.
+fn base_args(restricted: bool) -> Vec<&'static str> {
+    let mut a = vec![
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--input-format",
+        "stream-json",
+        "--include-partial-messages",
+        "--permission-prompt-tool",
+        "stdio",
+    ];
+    if restricted {
+        a.extend(["--tools", "Read,Glob,Grep,Edit,Write,MultiEdit", "--strict-mcp-config", "--setting-sources", "user"]);
+    } else {
+        a.push("--allow-dangerously-skip-permissions");
+    }
+    a
+}
+
+#[cfg(test)]
+mod restricted_tests {
+    use super::base_args;
+
+    #[test]
+    fn restricted_limits_tools_and_settings() {
+        let a = base_args(true);
+        assert!(!a.contains(&"--allow-dangerously-skip-permissions"));
+        let i = a.iter().position(|x| *x == "--tools").expect("--tools");
+        assert_eq!(a[i + 1], "Read,Glob,Grep,Edit,Write,MultiEdit");
+        assert!(a.contains(&"--strict-mcp-config"));
+        let j = a.iter().position(|x| *x == "--setting-sources").expect("--setting-sources");
+        assert_eq!(a[j + 1], "user");
+    }
+
+    #[test]
+    fn normal_chat_unchanged() {
+        let a = base_args(false);
+        assert!(a.contains(&"--allow-dangerously-skip-permissions"));
+        assert!(!a.contains(&"--tools"));
+    }
 }

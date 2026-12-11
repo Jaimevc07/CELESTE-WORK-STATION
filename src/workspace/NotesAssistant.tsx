@@ -27,6 +27,8 @@ export function NotesAssistant({ currentPath }: { currentPath: string | null }) 
   const sessionRef = useRef<string>(localStorage.getItem(sessKey) || "");
   const running = useRef(false);
   const loaded = useRef(false);
+  /** Set when the panel unmounts, so a start still in flight does not leave a process behind. */
+  const disposed = useRef(false);
   const pending = useRef(new Map<string, (r: any) => void>());
   const msgs = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -77,7 +79,10 @@ export function NotesAssistant({ currentPath }: { currentPath: string | null }) 
   }, [tabId, root, send]);
 
   // Stop the process when the notes panel (or the project) goes away.
-  useEffect(() => () => { running.current = false; void api.claudeStop(tabId); }, [tabId]);
+  useEffect(() => {
+    disposed.current = false;
+    return () => { disposed.current = true; running.current = false; void api.claudeStop(tabId); };
+  }, [tabId]);
 
   // First time the window opens: show the saved conversation (without starting Claude).
   useEffect(() => {
@@ -107,7 +112,9 @@ export function NotesAssistant({ currentPath }: { currentPath: string | null }) 
         sessionRef.current = sid;
         localStorage.setItem(sessKey, sid);
       }
-      await api.claudeStart({ tabId, cwd: root, sessionId: sid, resume, model, permissionMode: "default", appendSystemPrompt: NOTES_SYSTEM_PROMPT });
+      if (disposed.current) return false;
+      await api.claudeStart({ tabId, cwd: root, sessionId: sid, resume, model, permissionMode: "default", appendSystemPrompt: NOTES_SYSTEM_PROMPT, restricted: true });
+      if (disposed.current) { void api.claudeStop(tabId); return false; }
       running.current = true;
       await request({ subtype: "initialize", hooks: null });
       return true;
@@ -127,10 +134,12 @@ export function NotesAssistant({ currentPath }: { currentPath: string | null }) 
     setText("");
     dispatch({ type: "userSend", text: t });
     if (!(await ensureStarted())) {
+      if (disposed.current) return;
       dispatch({ type: "status", status: "error" });
       return;
     }
     const notes = await listNotes(root).catch(() => []);
+    if (disposed.current) return;
     send({
       type: "user",
       message: { role: "user", content: buildPrompt(t, chipRel, notes) },

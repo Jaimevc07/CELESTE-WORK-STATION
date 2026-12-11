@@ -41,6 +41,9 @@ derecha del panel, al estilo Notion.
   permite Edit/Write/MultiEdit solo si la ruta está dentro de `.celeste/notas/`; deniega todo lo
   demás (Bash, web, escrituras fuera de notas). Las lecturas (Read/Glob/Grep) las permite Claude
   Code sin preguntar; son de solo lectura y el system prompt le indica limitarse a las notas.
+  Además el proceso arranca restringido: `--tools Read,Glob,Grep,Edit,Write,MultiEdit`,
+  `--strict-mcp-config`, `--setting-sources user` y sin `--allow-dangerously-skip-permissions`,
+  para que reglas "permitir siempre" del proyecto o servidores MCP no salten el filtro.
 - **Backend:** `claude_start` acepta un parámetro opcional `appendSystemPrompt`
   (→ `--append-system-prompt`). Nada más cambia en Rust.
 - **Ciclo de vida:** el proceso arranca al abrir la ventanita por primera vez y se detiene al
