@@ -5,7 +5,7 @@ export type OrbMood = "idle" | "busy" | "happy";
 const reduced = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
 /**
- * The notes assistant's face: a ring of grainy white static on black (lit from above)
+ * The notes assistant's face: a thin, tilted ring of white grain orbiting on a black disc (lit from above)
  * with two eyes in the hollow that follow the pointer and blink.
  */
 export function AgentOrb({ size, mood = "idle" }: { size: number; mood?: OrbMood }) {
@@ -14,7 +14,7 @@ export function AgentOrb({ size, mood = "idle" }: { size: number; mood?: OrbMood
   const moodRef = useRef(mood);
   moodRef.current = mood;
 
-  // ── Grain ring ──
+  // ── Grain ring, tilted like Saturn's and orbiting ──
   useEffect(() => {
     const c = canvas.current;
     const ctx = c?.getContext("2d");
@@ -24,42 +24,42 @@ export function AgentOrb({ size, mood = "idle" }: { size: number; mood?: OrbMood
     c.width = c.height = n;
     const img = ctx.createImageData(n, n);
     const half = n / 2;
-    // Per-pixel ring density, computed once; only the random draw changes each frame.
-    const dens = new Float32Array(n * n);
-    const ang = new Float32Array(n * n);
-    for (let y = 0; y < n; y++)
-      for (let x = 0; x < n; x++) {
-        const dx = (x + 0.5 - half) / half, dy = (y + 0.5 - half) / half;
-        const r = Math.hypot(dx, dy);
-        const band = Math.exp(-(((r - 0.64) / 0.17) ** 2));
-        const hollow = Math.min(1, Math.max(0, (r - 0.42) / 0.14)) ** 1.5;
-        const edge = Math.min(1, Math.max(0, (0.96 - r) / 0.2));
-        dens[y * n + x] = band * hollow * edge;
-        ang[y * n + x] = Math.atan2(dy, dx);
-      }
-    // Each grain keeps its own threshold, so frames differ only where the light moves or a
-    // few grains re-roll: a slow shimmer instead of TV static.
-    const seed = new Float32Array(n * n).map(() => Math.random());
-    const home = -Math.PI / 2 - 0.35; // brightest a little left of top, like the reference
-    let spin = 0; // extra rotation while busy, eased back to 0 when idle
-    let raf = 0, last = 0;
+    const gauss = () => (Math.random() + Math.random() + Math.random() - 1.5) / 1.5;
+    // Grains on a thin ring (radius ~0.74 of the disc). Each keeps its angle, offset and seed.
+    const count = Math.round(n * n * 0.14);
+    const th = new Float32Array(count), rad = new Float32Array(count), hz = new Float32Array(count), sd = new Float32Array(count);
+    for (let i = 0; i < count; i++) {
+      th[i] = Math.random() * Math.PI * 2;
+      rad[i] = 0.72 + gauss() * 0.08;
+      hz[i] = gauss() * 0.025;
+      sd[i] = Math.random();
+    }
+    const roll = -0.3; // Saturn-like tilt of the whole ring
+    const light = -Math.PI / 2 - 0.35; // brightest a little left of top
+    let orbit = 0, last = 0, raf = 0;
     const draw = (t: number) => {
       if (t - last >= 1000 / 30) {
-        const dt = Math.min(0.1, (t - last) / 1000);
+        const dt = last ? Math.min(0.1, (t - last) / 1000) : 0;
         last = t;
-        const busy = moodRef.current === "busy";
-        if (busy) spin += dt * 0.9;
-        else spin -= Math.sin(spin) * Math.min(1, dt * 1.5); // settle back toward the resting light
-        const light = home + spin + Math.sin(t / 3200) * 0.12; // gentle sway
-        const reroll = (busy ? 0.025 : 0.008) * n * n;
-        for (let k = 0; k < reroll; k++) seed[(Math.random() * n * n) | 0] = Math.random();
+        orbit += dt * (moodRef.current === "busy" ? 0.9 : 0.25);
+        const tilt = 0.6 + Math.sin(t / 4200) * 0.05; // ellipse ratio, breathing slowly
+        const sinT = Math.sqrt(1 - tilt * tilt);
+        const cr = Math.cos(roll), sr = Math.sin(roll);
         const d = img.data;
-        for (let i = 0; i < n * n; i++) {
-          const lit = 0.16 + 0.84 * ((1 + Math.cos(ang[i] - light)) / 2) ** 1.6;
-          const on = seed[i] < dens[i] * lit;
-          const o = i * 4;
+        d.fill(0);
+        for (let i = 0; i < count; i++) {
+          const a = th[i] + orbit;
+          const x = Math.cos(a) * rad[i], y0 = Math.sin(a) * rad[i];
+          const y = y0 * tilt - hz[i] * sinT;
+          const front = y0 > 0; // lower half of the ellipse faces the viewer
+          const px = x * cr - y * sr, py = x * sr + y * cr;
+          const lit = 0.22 + 0.78 * ((1 + Math.cos(Math.atan2(py, px) - light)) / 2) ** 1.5;
+          if (sd[i] > lit * (front ? 1 : 0.6)) continue;
+          const X = (half + px * half) | 0, Y = (half + py * half) | 0;
+          if (X < 0 || Y < 0 || X >= n || Y >= n) continue;
+          const o = (Y * n + X) * 4;
           d[o] = d[o + 1] = d[o + 2] = 240;
-          d[o + 3] = on ? 255 : 0;
+          d[o + 3] = 255;
         }
         ctx.putImageData(img, 0, 0);
       }
