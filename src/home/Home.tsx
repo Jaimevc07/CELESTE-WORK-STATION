@@ -4,8 +4,7 @@ import { SettingsDialog } from "../workspace/SettingsDialog";
 import { useTheme } from "../lib/theme";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { open } from "@tauri-apps/plugin-dialog";
-import { documentDir, homeDir } from "@tauri-apps/api/path";
+import { homeDir } from "@tauri-apps/api/path";
 import { AsciiBackground } from "./AsciiBackground";
 import { api, hueOf, timeAgo, type Project, type SetupStatus } from "../lib/api";
 import { Setup, planName } from "./Setup";
@@ -13,6 +12,10 @@ import { checkForUpdate, installUpdate, useUpdate } from "../lib/updater";
 import { toneOf, useUsage } from "../lib/usage";
 import { UsageDetails, UsagePopover } from "../ui/UsagePanel";
 import { ActivityGraph } from "./ActivityGraph";
+import { HomeAsk } from "./HomeAsk";
+import { QuickChatView, useQuickChats } from "./QuickChat";
+import { ModalShell, pickFolder, useDefaultParent } from "./shared";
+import { chatTitle } from "../lib/quick";
 
 type Modal = null | "new" | "repo" | "all";
 
@@ -40,6 +43,28 @@ export function Home() {
   }, []);
   const gate = !!setup && (!setup.installed || !setup.loggedIn);
 
+  // Quick chats: questions asked from the home bar, without a project.
+  const quick = useQuickChats();
+  const [view, setView] = useState<"home" | "chat">("home");
+  const [activeQuick, setActiveQuick] = useState<string | null>(null);
+  const [prompts, setPrompts] = useState<Record<string, string>>({});
+  const [asking, setAsking] = useState(false);
+  const ask = async (text: string) => {
+    setAsking(true);
+    try {
+      const c = await api.quickCreate(chatTitle(text));
+      quick.setChats((cs) => [c, ...cs.filter((x) => x.id !== c.id)]);
+      setPrompts((p) => ({ ...p, [c.id]: text }));
+      setActiveQuick(c.id);
+      setView("chat");
+    } catch (e) {
+      alert(String(e));
+    } finally {
+      setAsking(false);
+    }
+  };
+  const openChats = () => { setActiveQuick(quick.chats[0]?.id ?? null); setView("chat"); };
+
   useEffect(() => {
     const refresh = () => api.listProjects().then((p) => { setProjects(p); setLoaded(true); });
     refresh();
@@ -56,7 +81,7 @@ export function Home() {
   const extra = rest.length - recent.length;
 
   return (
-    <div className="home">
+    <div className="home" data-view={view}>
       <div className="bg">
         {theme === "dark" ? <AsciiBackground /> : <DotFieldBackground />}
       </div>
@@ -81,7 +106,12 @@ export function Home() {
       ) : (
       <div className="home-glass">
         <div className="home-head">
-          <Typewriter />
+          <HomeAsk onAsk={ask} busy={asking} />
+          {quick.chats.length > 0 && (
+            <button className="ask-chats" onClick={openChats}>
+              Chats rápidos ({quick.chats.length}) ›
+            </button>
+          )}
         </div>
 
         <div className="grid">
@@ -116,51 +146,23 @@ export function Home() {
       </div>
       )}
 
+      {!gate && (
+        <QuickChatView
+          open={view === "chat"}
+          chats={quick.chats}
+          setChats={quick.setChats}
+          activeId={activeQuick}
+          onSelect={setActiveQuick}
+          prompts={prompts}
+          onAsk={ask}
+          onHome={() => setView("home")}
+          asking={asking}
+        />
+      )}
+
       {modal === "new" && <NewProjectModal onClose={() => setModal(null)} onDone={openProject} />}
       {modal === "repo" && <AddRepoModal onClose={() => setModal(null)} onDone={openProject} />}
       {modal === "all" && <AllProjectsModal projects={projects} onClose={() => setModal(null)} onOpen={openProject} />}
-    </div>
-  );
-}
-
-const CODE_LINES = [
-  'const idea = await claude.ask("¿qué construimos hoy?");',
-  "git commit -m \"feat: algo increíble\"",
-  "npm run dev   # localhost:5173 listo",
-  "fn main() { println!(\"Hola, Sol&Cielo\"); }",
-  "SELECT * FROM proyectos WHERE estado = 'activo';",
-  "claude \"refactoriza el módulo de pagos\"",
-  "export default function App() { return <Celeste /> }",
-];
-
-/** Types a line of code, pauses, erases it and moves on to the next one. */
-function Typewriter() {
-  const [text, setText] = useState("");
-  useEffect(() => {
-    let line = 0, i = 0, deleting = false;
-    let t: number;
-    const step = () => {
-      const full = CODE_LINES[line];
-      if (!deleting) {
-        i++;
-        setText(full.slice(0, i));
-        if (i === full.length) { deleting = true; t = window.setTimeout(step, 1700); return; }
-        t = window.setTimeout(step, 38 + Math.random() * 55);
-      } else {
-        i--;
-        setText(full.slice(0, i));
-        if (i === 0) { deleting = false; line = (line + 1) % CODE_LINES.length; t = window.setTimeout(step, 400); return; }
-        t = window.setTimeout(step, 18);
-      }
-    };
-    t = window.setTimeout(step, 500);
-    return () => clearTimeout(t);
-  }, []);
-  return (
-    <div className="typewriter" aria-hidden>
-      <span className="tw-prompt">›</span>
-      <span className="tw-text">{text}</span>
-      <span className="tw-caret" />
     </div>
   );
 }
@@ -244,42 +246,6 @@ function ProjectCard({ p, highlight, onOpen }: { p: Project; highlight?: boolean
     )}
     </>
   );
-}
-
-function ModalShell({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
-  useEffect(() => {
-    const h = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", h);
-    return () => window.removeEventListener("keydown", h);
-  }, [onClose]);
-  return (
-    <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal">
-        <div className="modal-head">
-          <h3>{title}</h3>
-          <button className="ghost" onClick={onClose}>×</button>
-        </div>
-        {children}
-      </div>
-    </div>
-  );
-}
-
-function useDefaultParent() {
-  const [parent, setParent] = useState("");
-  useEffect(() => {
-    api.listProjects().then(async (ps) => {
-      const p = ps[0]?.path;
-      if (p) setParent(p.replace(/[\\/][^\\/]+[\\/]?$/, ""));
-      else setParent(await documentDir());
-    });
-  }, []);
-  return [parent, setParent] as const;
-}
-
-async function pickFolder(): Promise<string | null> {
-  const r = await open({ directory: true, multiple: false });
-  return typeof r === "string" ? r : null;
 }
 
 function NewProjectModal({ onClose, onDone }: { onClose: () => void; onDone: (p: Project) => void }) {

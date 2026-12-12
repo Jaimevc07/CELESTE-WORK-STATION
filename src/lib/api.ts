@@ -39,6 +39,15 @@ export interface Project {
   openFiles?: string[];
 }
 
+export interface QuickChat {
+  id: string;
+  created: number;
+  lastUsed: number;
+  tab: TabMeta;
+  /** Folder the chat runs in. */
+  path: string;
+}
+
 export interface DirEntry { name: string; path: string; isDir: boolean }
 export interface FileContent { content: string; binary: boolean; tooLarge: boolean; size: number }
 export interface SearchHit { path: string; line: number; col: number; len: number; text: string }
@@ -66,6 +75,13 @@ export const api = {
   setupRun: (task: "install" | "login" | "logout") => invoke<void>("setup_run", { task }),
   setupInput: (text: string) => invoke<void>("setup_input", { text }),
   setupCancel: () => invoke<void>("setup_cancel"),
+  quickList: () => invoke<QuickChat[]>("quick_list"),
+  quickCreate: (label: string) => invoke<QuickChat>("quick_create", { label }),
+  quickSave: (id: string, tab: TabMeta) => invoke<void>("quick_save", { id, tab }),
+  quickDelete: (id: string) => invoke<void>("quick_delete", { id }),
+  /** Moves the chat's folder to parent\name, registers it as a project with the chat as its tab. */
+  quickToProject: (id: string, parent: string, name: string, gitInit: boolean) =>
+    invoke<Project>("quick_to_project", { id, parent, name, gitInit }),
   openChatWindow: (projectId: string, tabId: string, title: string, atCursor = false) =>
     invoke<void>("open_chat_window", { projectId, tabId, title, atCursor }),
 

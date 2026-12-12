@@ -25,6 +25,10 @@ interface Props {
   onMeta: (patch: Partial<TabMeta>) => void;
   onActivity: (a: TabActivity) => void;
   onFirstMessage: (text: string) => void;
+  /** Sent once as the first message as soon as the session is ready (quick chats from home). */
+  initialPrompt?: string;
+  /** Label for the folder chip under the composer (defaults to the folder name). */
+  cwdLabel?: string;
 }
 
 const FALLBACK_MODELS: ModelInfo[] = [
@@ -36,7 +40,7 @@ const FALLBACK_MODELS: ModelInfo[] = [
 
 const THINKING_WORDS = ["Pensando", "Analizando", "Trabajando", "Razonando", "Explorando", "Tejiendo ideas", "Cocinando"];
 
-export function ChatPanel({ tab, cwd, active, onMeta, onActivity, onFirstMessage }: Props) {
+export function ChatPanel({ tab, cwd, active, onMeta, onActivity, onFirstMessage, initialPrompt, cwdLabel }: Props) {
   const [state, dispatch] = useReducer(chatReducer, initialChat);
   const [commands, setCommands] = useState<SlashCommand[]>([]);
   const [models, setModels] = useState<ModelInfo[]>(FALLBACK_MODELS);
@@ -253,6 +257,14 @@ export function ChatPanel({ tab, cwd, active, onMeta, onActivity, onFirstMessage
       onFirstMessage(text);
     }
   };
+
+  // Quick chats from home: deliver the question typed on the home bar once the session is up.
+  const initialSent = useRef(false);
+  useEffect(() => {
+    if (!initialPrompt || initialSent.current || state.status !== "ready") return;
+    initialSent.current = true;
+    deliver(initialPrompt, []);
+  }, [initialPrompt, state.status]);
 
   // Effort is a launch flag (--effort): changing it restarts the process on the same session.
   const pendingEffort = useRef<string | null>(null);
@@ -507,7 +519,7 @@ export function ChatPanel({ tab, cwd, active, onMeta, onActivity, onFirstMessage
           onEffortChange={onEffortChange}
           focusKey={focusKey}
           inject={inject}
-          chips={[{ icon: "▣", label: baseName(cwd), title: cwd }, ...(ws?.git?.isRepo && ws.git.branch ? [{ icon: "⑂", label: ws.git.branch, title: "Rama actual" }] : [])]}
+          chips={[{ icon: "▣", label: cwdLabel ?? baseName(cwd), title: cwd }, ...(ws?.git?.isRepo && ws.git.branch ? [{ icon: "⑂", label: ws.git.branch, title: "Rama actual" }] : [])]}
         />
       </div>
     </div>
