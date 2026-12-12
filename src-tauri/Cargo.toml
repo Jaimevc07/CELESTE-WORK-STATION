@@ -1,6 +1,6 @@
 [package]
 name = "celeste-workstation"
-version = "0.3.5"
+version = "0.4.0"
 description = "Celeste Work Station"
 authors = ["you"]
 edition = "2024"
