@@ -41,9 +41,21 @@ pub struct Project {
     pub open_files: Vec<String>,
 }
 
+/// A chat started from the home screen, outside any project. Lives in `<app_data>/quick/<id>`.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickChat {
+    pub id: String,
+    pub created: u64,
+    pub last_used: u64,
+    pub tab: TabMeta,
+}
+
 #[derive(Serialize, Deserialize, Default)]
 struct StoreFile {
     projects: Vec<Project>,
+    #[serde(default)]
+    quick_chats: Vec<QuickChat>,
 }
 
 pub struct Store {
@@ -126,6 +138,32 @@ impl Store {
     pub fn remove(&self, id: &str) -> Result<(), String> {
         let mut data = self.data.lock().unwrap();
         data.projects.retain(|p| p.id != id);
+        self.save(&data)
+    }
+
+    /// Quick chats, most recently used first.
+    pub fn quick_list(&self) -> Vec<QuickChat> {
+        let mut v = self.data.lock().unwrap().quick_chats.clone();
+        v.sort_by(|a, b| b.last_used.cmp(&a.last_used));
+        v
+    }
+
+    pub fn quick_get(&self, id: &str) -> Option<QuickChat> {
+        self.data.lock().unwrap().quick_chats.iter().find(|q| q.id == id).cloned()
+    }
+
+    pub fn quick_upsert(&self, q: QuickChat) -> Result<(), String> {
+        let mut data = self.data.lock().unwrap();
+        match data.quick_chats.iter_mut().find(|x| x.id == q.id) {
+            Some(x) => *x = q,
+            None => data.quick_chats.push(q),
+        }
+        self.save(&data)
+    }
+
+    pub fn quick_remove(&self, id: &str) -> Result<(), String> {
+        let mut data = self.data.lock().unwrap();
+        data.quick_chats.retain(|q| q.id != id);
         self.save(&data)
     }
 }

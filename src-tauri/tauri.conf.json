@@ -18,6 +18,7 @@
         "height": 780,
         "minWidth": 760,
         "minHeight": 520,
+        "maximized": true,
         "theme": "Dark",
         "transparent": true,
         "windowEffects": {

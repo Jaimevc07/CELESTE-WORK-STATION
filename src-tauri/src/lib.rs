@@ -4,6 +4,7 @@ mod fs;
 mod git;
 mod preview;
 mod pty;
+mod quick;
 mod setup;
 mod store;
 
@@ -264,6 +265,7 @@ async fn open_home_window(app: AppHandle) -> Result<(), String> {
         .title("CELESTE WORK STATION")
         .inner_size(1180.0, 780.0)
         .min_inner_size(760.0, 520.0)
+        .maximized(true)
         .theme(Some(tauri::Theme::Dark))
         .transparent(true)
         .effects(tauri::utils::config::WindowEffectsConfig {
@@ -504,6 +506,11 @@ pub fn run() {
             git::git_status,
             git::git_show_head,
             git::git_run,
+            quick::quick_list,
+            quick::quick_create,
+            quick::quick_save,
+            quick::quick_delete,
+            quick::quick_to_project,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
