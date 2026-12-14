@@ -308,7 +308,11 @@ button.hcard:hover { background: rgba(var(--ink),.1); border-color: rgba(var(--i
 .sb-nav button:hover { background: rgba(var(--ink),.05); color: var(--text); }
 .sb-nav kbd { margin-left: auto; }
 .ni { width: 16px; display: inline-grid; place-items: center; color: var(--muted); font-size: 12px; }
-.seg { margin: 0 10px 6px; }
+.seg { margin: 0 10px 6px; gap: 2px; min-width: 0; overflow: hidden; }
+/* Text tabs share the space and shrink; the icon-only tab (history) keeps a fixed width. */
+.seg > button { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.seg > button.seg-icon { flex: 0 0 34px; padding: 5px 0; }
+.seg-badge { flex: none; }
 .seg-badge { background: var(--blue); color: #fff; border-radius: 99px; font-size: 10px; padding: 0 6px; line-height: 15px; }
 .sb-panel { flex: 1; min-height: 120px; overflow: auto; }
 .sb-section { flex: none; max-height: 34%; display: flex; flex-direction: column; border-top: 1px solid var(--line); }
@@ -1664,6 +1668,8 @@ body.nt-dragging, body.nt-dragging * { cursor: grabbing !important; user-select:
 .sb.anim-in { animation: a-side-in .18s cubic-bezier(.2, .8, .2, 1); overflow: hidden; }
 .sb.anim-out { animation: a-side-out .18s cubic-bezier(.4, 0, .6, 1) forwards; overflow: hidden; pointer-events: none; }
 .sb.anim-in > *, .sb.anim-out > * { min-width: calc(var(--w) - 1px); }
+/* Same width as when settled (the tabs have 10px side margins), so nothing jumps when the animation ends. */
+.sb.anim-in > .seg, .sb.anim-out > .seg { min-width: calc(var(--w) - 21px); }
 .rail { animation: a-fade-in .16s ease-out; }
 
 /* Right sidebar (notes) */
@@ -1714,30 +1720,30 @@ body.nt-dragging, body.nt-dragging * { cursor: grabbing !important; user-select:
 }
 @media (prefers-reduced-motion: reduce) { .orb-busy .orb-eyes { animation: none; } }
 
-.na-fab {
-  position: absolute; right: 14px; bottom: 34px; z-index: 30; padding: 0;
-  width: 50px; height: 50px; border-radius: 50%; border: 0; cursor: pointer; background: #000;
-  box-shadow: 0 8px 22px rgba(0,0,0,.45), 0 0 0 1px rgba(255,255,255,.06);
-  transition: transform .2s cubic-bezier(.2,.8,.2,1), box-shadow .2s ease;
+/* Docked under the notes: never covers them, the note just gets shorter. */
+.na-dock { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 10px; border-top: 1px solid var(--line); background: var(--sb); min-height: 0; max-height: 60%; }
+.na-hist {
+  min-height: 0; flex: 1 1 auto; height: min(340px, 42vh); display: flex; flex-direction: column;
+  background: var(--panel); border: 1px solid var(--line2); border-radius: 14px; overflow: hidden;
+  animation: na-up .18s cubic-bezier(.2,.9,.25,1);
 }
-.na-fab:hover { transform: translateY(-2px); box-shadow: 0 12px 28px rgba(0,0,0,.5), 0 0 0 1px rgba(255,255,255,.14); }
-/* Open: the face stays put and the chat grows out of it, sitting in the window's corner. */
-.na-fab.on { z-index: 32; transform: none; box-shadow: 0 0 0 1px rgba(255,255,255,.08); }
-.na-fab:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
-
-.na-pop {
-  position: absolute; right: 10px; bottom: 24px; left: 10px; z-index: 31;
-  height: min(440px, 56%); min-height: 260px; display: flex; flex-direction: column;
-  background: var(--panel); border: 1px solid var(--line2); border-radius: 18px;
-  box-shadow: 0 24px 60px rgba(var(--shade), calc(.5 * var(--sk))), 0 2px 8px rgba(var(--shade), calc(.2 * var(--sk)));
-  transform-origin: calc(100% - 29px) calc(100% - 35px); /* the face's centre */
-  animation: na-open .22s cubic-bezier(.2,.9,.25,1.05); overflow: hidden;
+.na-card {
+  flex: none; display: flex; flex-direction: column; gap: 6px; padding: 8px 8px 9px 12px;
+  background: var(--panel); border: 1px solid var(--line2); border-radius: 12px; font-size: 13px; line-height: 1.5;
+  animation: na-up .18s cubic-bezier(.2,.9,.25,1);
 }
-@keyframes na-open { from { opacity: 0; transform: scale(.35); border-radius: 40px; } }
-@media (prefers-reduced-motion: reduce) { .na-pop { animation: none; } }
+.na-card-top { display: flex; align-items: center; gap: 6px; min-height: 22px; }
+.na-card-tools { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.na-card-text { max-height: 160px; overflow-y: auto; padding-right: 4px; }
+.na-card-acts { display: flex; gap: 12px; }
+.na-card-acts button { border: 0; background: transparent; padding: 0; cursor: pointer; font-size: 11.5px; color: var(--muted); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: rgba(var(--ink), .25); }
+.na-card-acts button:hover { color: var(--text); }
+@keyframes na-up { from { opacity: 0; transform: translateY(8px); } }
+@media (prefers-reduced-motion: reduce) { .na-hist, .na-card { animation: none; } }
+.na-face { flex: none; display: grid; place-items: center; width: 28px; height: 30px; }
 
-.na-head { display: flex; align-items: center; gap: 10px; padding: 10px 8px 10px 12px; border-bottom: 1px solid var(--line); }
-.na-id { display: flex; flex-direction: column; min-width: 0; line-height: 1.2; }
+
+.na-head { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 12px; border-bottom: 1px solid var(--line); }
 .na-title { font-weight: 650; font-size: 13.5px; color: var(--text); }
 .na-status { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .na-status.on { color: var(--text2); }
@@ -1748,6 +1754,9 @@ body.nt-dragging, body.nt-dragging * { cursor: grabbing !important; user-select:
 .na-icon { width: 28px; height: 28px; display: grid; place-items: center; border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; font-size: 16px; }
 .na-icon:hover:not(:disabled) { background: rgba(var(--ink), .07); color: var(--text); }
 .na-icon:disabled { opacity: .35; cursor: default; }
+.na-icon.on { background: rgba(var(--ink), .1); color: var(--text); }
+.na-icon.sm { width: 22px; height: 22px; font-size: 15px; }
+.na-row .na-icon, .na-row .na-seg { flex: none; align-self: center; }
 
 .na-msgs { flex: 1; overflow-y: auto; padding: 14px 14px 10px; display: flex; flex-direction: column; gap: 10px; font-size: 13.5px; line-height: 1.5; }
 .na-empty { margin: auto 0; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 4px; padding: 8px 6px; }
@@ -1780,18 +1789,19 @@ body.nt-dragging, body.nt-dragging * { cursor: grabbing !important; user-select:
 .na-note.error { background: rgba(224, 108, 117, .12); color: #e06c75; }
 
 .na-composer {
-  margin: 0 64px 12px 10px; padding: 6px 6px 6px 10px; border-radius: 14px; /* right gap = the face */
+  flex: none; padding: 5px 5px 5px 6px; border-radius: 14px;
   background: var(--panel2); border: 1px solid var(--line2); transition: border-color .15s ease;
 }
 .na-composer:focus-within { border-color: rgba(var(--ink), .32); }
 .na-ctx {
-  display: inline-flex; align-items: center; gap: 5px; max-width: 100%; margin: 2px 0 4px;
+  display: inline-flex; align-items: center; gap: 5px; max-width: calc(100% - 34px); margin: 2px 0 4px 34px;
   font-size: 11.5px; color: var(--text2); background: rgba(var(--ink), .07); border-radius: 7px; padding: 2px 3px 2px 7px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .na-ctx button { border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 0 4px; border-radius: 5px; font-size: 13px; line-height: 1; }
 .na-ctx button:hover { color: var(--text); background: rgba(var(--ink), .1); }
-.na-row { display: flex; align-items: flex-end; gap: 6px; }
+.na-row { display: flex; align-items: flex-end; gap: 5px; }
+.na-row .na-face, .na-row .na-send { align-self: flex-end; }
 .na-row textarea {
   flex: 1; resize: none; border: 0; outline: none; background: transparent; color: var(--text);
   font: inherit; font-size: 13.5px; line-height: 1.45; padding: 5px 0; max-height: 140px;

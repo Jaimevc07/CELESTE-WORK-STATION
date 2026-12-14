@@ -105,6 +105,11 @@ export function Workspace({ projectId }: { projectId: string }) {
   // Open/close animations: panels and dialogs stay mounted while they animate out.
   const sideP = usePresence(sideOpen);
   const notesP = usePresence(notesOpen);
+  // The opening animation's layout tweaks must only apply while it plays.
+  const [sideIn, setSideIn] = useState(false);
+  const [notesIn, setNotesIn] = useState(false);
+  useEffect(() => { if (sideOpen) setSideIn(true); }, [sideOpen]);
+  useEffect(() => { if (notesOpen) setNotesIn(true); }, [notesOpen]);
   const termP = usePresence(termOpen);
   const settingsP = usePresence(settingsOpen);
   const newTabP = usePresence(newTab !== null);
@@ -623,7 +628,11 @@ export function Workspace({ projectId }: { projectId: string }) {
         )}
         {/* ───────── Sidebar ───────── */}
         {sideP.mounted && (
-          <aside className={`sb ${sideP.closing ? "anim-out" : "anim-in"}`} style={{ width: sideW, "--w": `${sideW}px` } as React.CSSProperties}>
+          <aside
+            className={`sb ${sideP.closing ? "anim-out" : sideIn ? "anim-in" : ""}`}
+            style={{ width: sideW, "--w": `${sideW}px` } as React.CSSProperties}
+            onAnimationEnd={(e) => { if (e.target === e.currentTarget) setSideIn(false); }}
+          >
             <div className="sb-head">
               <button className="proj-switch" onClick={() => setSwitcher((s) => !s)}>
                 <span className="proj-name">{project.name}</span>
@@ -658,7 +667,7 @@ export function Workspace({ projectId }: { projectId: string }) {
               <button className={panel === "git" ? "on" : ""} onClick={() => showPanel("git")}>
                 Git{changesCount > 0 && <span className="seg-badge">{changesCount}</span>}
               </button>
-              <button className={panel === "history" ? "on" : ""} onClick={() => showPanel("history")} title="Historial de chats">
+              <button className={`seg-icon ${panel === "history" ? "on" : ""}`} onClick={() => showPanel("history")} title="Historial de chats">
                 <IconHistory size={13} />
               </button>
             </div>
@@ -899,7 +908,11 @@ export function Workspace({ projectId }: { projectId: string }) {
                 () => {},
               )}
             />}
-            <div className={`notes-wrap ${notesP.closing ? "anim-out" : "anim-in"}`} style={{ width: notesW, "--w": `${notesW}px` } as React.CSSProperties}>
+            <div
+              className={`notes-wrap ${notesP.closing ? "anim-out" : notesIn ? "anim-in" : ""}`}
+              style={{ width: notesW, "--w": `${notesW}px` } as React.CSSProperties}
+              onAnimationEnd={(e) => { if (e.target === e.currentTarget) setNotesIn(false); }}
+            >
               <NotesPanel onClose={() => setNotesOpen(false)} onSendToChat={sendNoteToChat} />
             </div>
           </>

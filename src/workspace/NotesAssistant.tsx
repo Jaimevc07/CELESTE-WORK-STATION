@@ -11,13 +11,13 @@ import { AgentOrb, type OrbMood } from "../ui/AgentOrb";
 
 const WRITE_TOOLS = new Set(["Edit", "Write", "MultiEdit"]);
 
-/** Floating "ask Claude about my notes" button + mini chat, bottom-right of the notes panel. */
 const SUGGESTIONS = [
   "Resume esta nota en 5 puntos",
   "Ordena el listado por prioridad",
   "Crea una nota con las tareas pendientes de todas mis notas",
 ];
 
+/** "Ask Claude about my notes" command bar docked under the notes: answer card + expandable conversation. */
 export function NotesAssistant({ currentPath, onOpenNote }: { currentPath: string | null; onOpenNote: (path: string) => void }) {
   const ws = useWorkspace()!;
   const root = ws.root;
@@ -25,7 +25,9 @@ export function NotesAssistant({ currentPath, onOpenNote }: { currentPath: strin
   const sessKey = `celeste.notesAi.session.${root}`;
   const modelKey = `celeste.notesAi.model.${root}`;
 
-  const [open, setOpen] = useState(false);
+  const [history, setHistory] = useState(false);
+  /** Index of the user message that started the turn shown in the answer card (null = no card). */
+  const [turnFrom, setTurnFrom] = useState<number | null>(null);
   const [state, dispatch] = useReducer(chatReducer, initialChat);
   const [text, setText] = useState("");
   const [model, setModel] = useState(() => localStorage.getItem(modelKey) || "sonnet");
@@ -34,6 +36,7 @@ export function NotesAssistant({ currentPath, onOpenNote }: { currentPath: strin
   const sessionRef = useRef<string>(localStorage.getItem(sessKey) || "");
   const running = useRef(false);
   const loaded = useRef(false);
+  const sent = useRef(false);
   /** Set when the panel unmounts, so a start still in flight does not leave a process behind. */
   const disposed = useRef(false);
   const pending = useRef(new Map<string, (r: any) => void>());
@@ -93,21 +96,18 @@ export function NotesAssistant({ currentPath, onOpenNote }: { currentPath: strin
     return () => { disposed.current = true; running.current = false; void api.claudeStop(tabId); };
   }, [tabId]);
 
-  // First time the window opens: show the saved conversation (without starting Claude).
+  // Load the saved conversation once (without starting Claude); skipped if a new turn already began.
   useEffect(() => {
-    if (!open || loaded.current) return;
+    if (loaded.current) return;
     loaded.current = true;
     const sid = sessionRef.current;
-    if (sid) api.claudeHistory(sid).then((lines) => lines.length && dispatch({ type: "history", lines })).catch(() => {});
-  }, [open]);
+    if (sid) api.claudeHistory(sid).then((lines) => lines.length && !sent.current && dispatch({ type: "history", lines })).catch(() => {});
+  }, []);
 
-  useEffect(() => {
-    if (open) setTimeout(() => input.current?.focus(), 30);
-  }, [open]);
   useEffect(() => {
     const el = msgs.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [state.entries, state.busy, open]);
+  }, [state.entries, state.busy, history]);
 
   useEffect(() => {
     if (wasBusy.current && !state.busy) {
@@ -154,6 +154,8 @@ export function NotesAssistant({ currentPath, onOpenNote }: { currentPath: strin
     const t = text.trim();
     if (!t || state.busy || starting) return;
     setText("");
+    sent.current = true;
+    setTurnFrom(state.entries.length);
     dispatch({ type: "userSend", text: t });
     if (!(await ensureStarted())) {
       if (disposed.current) return;
@@ -196,6 +198,7 @@ export function NotesAssistant({ currentPath, onOpenNote }: { currentPath: strin
     sessionRef.current = sid;
     localStorage.setItem(sessKey, sid);
     dispatch({ type: "history", lines: [] });
+    setTurnFrom(null);
     setText("");
     input.current?.focus();
   };
@@ -220,26 +223,32 @@ export function NotesAssistant({ currentPath, onOpenNote }: { currentPath: strin
   };
   const pick = (t: string) => { setText(t); input.current?.focus(); };
 
+  const closeCard = () => setTurnFrom(null);
+  const turn = turnFrom === null ? [] : state.entries.slice(turnFrom + 1).filter((e) => e.kind === "text" || e.kind === "notice" || (e.kind === "tool" && WRITE_TOOLS.has(e.name)));
+  const lastText = [...turn].reverse().find((e) => e.kind === "text");
+  const card = !history && turnFrom !== null && (turn.length > 0 || !!status);
+
   return (
-    <>
-      {open && (
-        <div className="na-pop" role="dialog" aria-label="Asistente de notas" onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setOpen(false); } }}>
+    <div
+      className="na-dock"
+      role="region"
+      aria-label="Asistente de notas"
+      onKeyDown={(e) => {
+        if (e.key !== "Escape") return;
+        if (history) { e.stopPropagation(); setHistory(false); }
+        else if (turnFrom !== null) { e.stopPropagation(); closeCard(); }
+      }}
+    >
+      {history && (
+        <div className="na-hist">
           <div className="na-head">
-            <AgentOrb size={26} mood={mood} eyes={false} />
-            <div className="na-id">
-              <span className="na-title">Asistente</span>
-              <span className={`na-status ${status ? "on" : ""}`}>{status ?? "Listo"}</span>
-            </div>
+            <span className="na-title">Conversación</span>
+            <span className={`na-status ${status ? "on" : ""}`}>{status ?? ""}</span>
             <span className="spacer" />
-            <div className="na-seg" role="radiogroup" aria-label="Modelo">
-              {NOTES_AI_MODELS.map((m) => (
-                <button key={m.value} role="radio" aria-checked={model === m.value} className={model === m.value ? "on" : ""} disabled={state.busy} onClick={() => model !== m.value && changeModel(m.value)}>{m.label}</button>
-              ))}
-            </div>
             <button className="na-icon" title="Nueva conversación" aria-label="Nueva conversación" onClick={newConversation} disabled={state.busy || !visible.length}>
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M12 20h8M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg>
             </button>
-            <button className="na-icon" title="Cerrar (Esc)" aria-label="Cerrar" onClick={() => setOpen(false)}>×</button>
+            <button className="na-icon" title="Ocultar conversación (Esc)" aria-label="Ocultar conversación" onClick={() => setHistory(false)}>▾</button>
           </div>
           <div className="na-msgs" ref={msgs}>
             {!visible.length && (
@@ -253,38 +262,66 @@ export function NotesAssistant({ currentPath, onOpenNote }: { currentPath: strin
             )}
             {visible.map((e) => <Message key={e.id} e={e} onOpen={openTool} />)}
           </div>
-          <div className="na-composer">
-            {chipRel && (
-              <span className="na-ctx" title={chipRel}>
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 3.5H7.5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V8Z" /><path d="M14 3.5V8h4.5" /></svg>
-                {noteName(chipRel)}
-                <button title="Trabajar sobre todas las notas" aria-label="Quitar nota actual" onClick={() => setDismissed(currentPath)}>×</button>
-              </span>
-            )}
-            <div className="na-row">
-              <textarea
-                ref={input}
-                rows={Math.min(6, Math.max(1, text.split("\n").length))}
-                value={text}
-                placeholder={chipRel ? `Pide algo sobre ${noteName(chipRel)}…` : "Pide algo sobre tus notas…"}
-                onChange={(e) => setText(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); }
-                }}
-              />
-              {state.busy ? (
-                <button className="na-send stop" title="Detener" aria-label="Detener" onClick={stop}><span /></button>
-              ) : (
-                <button className="na-send" title="Enviar (Enter)" aria-label="Enviar" disabled={!text.trim() || starting} onClick={submit}><IconSend size={14} /></button>
-              )}
-            </div>
-          </div>
         </div>
       )}
-      <button className={`na-fab ${open ? "on" : ""}`} title="Asistente de notas" aria-label="Asistente de notas" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        <AgentOrb size={50} mood={mood} />
-      </button>
-    </>
+      {card && (
+        <div className="na-card" aria-live="polite">
+          <div className="na-card-top">
+            <span className={`na-status ${status ? "on" : ""}`}>{status ?? "Asistente"}</span>
+            <span className="spacer" />
+            <button className="na-icon sm" title="Cerrar (Esc)" aria-label="Cerrar respuesta" onClick={closeCard}>×</button>
+          </div>
+          {turn.some((e) => e.kind === "tool") && (
+            <div className="na-card-tools">
+              {turn.filter((e) => e.kind === "tool").map((e) => <Message key={e.id} e={e} onOpen={openTool} />)}
+            </div>
+          )}
+          {turn.filter((e) => e.kind === "notice").map((e) => <Message key={e.id} e={e} onOpen={openTool} />)}
+          {lastText && <div className="na-card-text"><Message e={lastText} onOpen={openTool} /></div>}
+          {!state.busy && (
+            <div className="na-card-acts">
+              <button onClick={() => { closeCard(); setHistory(true); }}>Ver conversación</button>
+            </div>
+          )}
+        </div>
+      )}
+      <div className="na-composer">
+        {chipRel && (
+          <span className="na-ctx" title={chipRel}>
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 3.5H7.5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V8Z" /><path d="M14 3.5V8h4.5" /></svg>
+            {noteName(chipRel)}
+            <button title="Trabajar sobre todas las notas" aria-label="Quitar nota actual" onClick={() => setDismissed(currentPath)}>×</button>
+          </span>
+        )}
+        <div className="na-row">
+          <span className="na-face" title="Asistente de notas"><AgentOrb size={26} mood={mood} /></span>
+          <textarea
+            ref={input}
+            rows={Math.min(6, Math.max(1, text.split("\n").length))}
+            value={text}
+            aria-label="Mensaje para el asistente"
+            placeholder={chipRel ? `Pide algo sobre ${noteName(chipRel)}…` : "Pide algo sobre tus notas…"}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); }
+            }}
+          />
+          <div className="na-seg" role="radiogroup" aria-label="Modelo">
+            {NOTES_AI_MODELS.map((m) => (
+              <button key={m.value} role="radio" title={m.label} aria-label={m.label} aria-checked={model === m.value} className={model === m.value ? "on" : ""} disabled={state.busy} onClick={() => model !== m.value && changeModel(m.value)}>{m.label[0]}</button>
+            ))}
+          </div>
+          <button className={`na-icon ${history ? "on" : ""}`} title={history ? "Ocultar conversación" : "Ver conversación"} aria-label="Conversación" aria-expanded={history} onClick={() => { setHistory((h) => !h); closeCard(); }}>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z" /></svg>
+          </button>
+          {state.busy ? (
+            <button className="na-send stop" title="Detener" aria-label="Detener" onClick={stop}><span /></button>
+          ) : (
+            <button className="na-send" title="Enviar (Enter)" aria-label="Enviar" disabled={!text.trim() || starting} onClick={submit}><IconSend size={14} /></button>
+          )}
+        </div>
+      </div>
+    </div>
   );
 }
 
